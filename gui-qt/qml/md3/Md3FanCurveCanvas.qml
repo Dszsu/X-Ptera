@@ -9,6 +9,7 @@ Item {
     property int liveCpuTemp: 0
     property int liveGpuTemp: 0
     property int editTarget: 0 // 0 = CPU, 1 = GPU, 2 = Sync both
+    property bool allowPresetPadding: false
     property int activeStep: -1
     property int hoveredStep: -1
 
@@ -42,16 +43,23 @@ Item {
         if (!steps || i >= steps.length) return (i + 1) * 10
         var s = steps[i]
         var t = isGpu ? s.gpu_up : s.cpu_up
-        if (i === 9 && (t >= 200 || t === 0)) return 100
+        if ((allowPresetPadding && i > 0 && t >= 200) || (i === 9 && (t >= 200 || t === 0))) return 100
         return t
     }
 
     function tempsAreStrictlyMonotonic(isGpu) {
         if (!steps || steps.length < 10) return false
         var prev = 0
+        var hitTerminal = false
         for (var i = 0; i < 10; ++i) {
-            var t = rawStepTemp(i, isGpu)
-            if (t < 10 || t > 100 || t <= prev) return false
+            var s = steps[i]
+            var raw = isGpu ? s.gpu_up : s.cpu_up
+            if (allowPresetPadding && i > 0 && raw >= 200) {
+                hitTerminal = true
+                continue
+            }
+            var t = (i === 9 && (raw >= 200 || raw === 0)) ? 100 : raw
+            if (hitTerminal || t < 10 || t > 100 || t <= prev) return false
             prev = t
         }
         return true
@@ -93,6 +101,7 @@ Item {
     onGpuMaxRpmChanged: canvas.requestPaint()
     onLiveCpuTempChanged: canvas.requestPaint()
     onLiveGpuTempChanged: canvas.requestPaint()
+    onAllowPresetPaddingChanged: canvas.requestPaint()
     onActiveStepChanged: canvas.requestPaint()
     onHoveredStepChanged: canvas.requestPaint()
     onWidthChanged: canvas.requestPaint()

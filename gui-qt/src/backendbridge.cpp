@@ -181,18 +181,21 @@ bool isOfficialControlCenterRunning()
 #endif
 }
 
-bool fanTempsMonotonic(const QVariantList &curve, const QString &upKey)
+bool fanTempsMonotonic(const QVariantList &curve, const QString &upKey, bool allowTailSentinel)
 {
     if (curve.size() != 10) {
         return false;
     }
     int prev = 0;
+    bool hitTerminal = false;
     for (int step = 0; step < 10; ++step) {
-        int up = curve.at(step).toMap().value(upKey).toInt();
-        if (step == 9 && (up >= 200 || up == 0)) {
-            up = 100;
+        const int raw = curve.at(step).toMap().value(upKey).toInt();
+        if (allowTailSentinel && step > 0 && raw >= 200) {
+            hitTerminal = true;
+            continue;
         }
-        if (up < 10 || up > 100 || up <= prev) {
+        const int up = (step == 9 && (raw >= 200 || raw == 0)) ? 100 : raw;
+        if (hitTerminal || up < 10 || up > 100 || up <= prev) {
             return false;
         }
         prev = up;
@@ -223,8 +226,8 @@ void sanitizeFanCurveData(const QVariantList &input,
                           bool &fixedTemps,
                           bool &fixedSpeeds)
 {
-    const bool fixCpuTemps = !fanTempsMonotonic(input, "cpu_up");
-    const bool fixGpuTemps = !fanTempsMonotonic(input, "gpu_up");
+    const bool fixCpuTemps = !fanTempsMonotonic(input, "cpu_up", false);
+    const bool fixGpuTemps = !fanTempsMonotonic(input, "gpu_up", false);
     fixedTemps = fixCpuTemps || fixGpuTemps;
     fixedSpeeds = false;
 
@@ -474,7 +477,8 @@ void BackendBridge::setPerformanceMode(const QString &mode)
         },
         [this, modeUtf8](void *h, char **cerr) {
             return m_worker->api.set_mode(h, modeUtf8.constData(), cerr);
-        });
+        },
+        true);
 }
 
 void BackendBridge::setPowerLimits(int spl, int sppt, int fppt, int tjmax, bool tjmaxEnabled)
@@ -731,9 +735,10 @@ void BackendBridge::updateOfficialAppRunning(bool running)
 
 void BackendBridge::updateFanCurveAnomalyState(bool logOnDetect)
 {
-    const bool tempsBad = !m_fanCurve.isEmpty()
-        && (!fanTempsMonotonic(m_fanCurve, "cpu_up") || !fanTempsMonotonic(m_fanCurve, "gpu_up"));
-    const bool speedsBad = !m_fanCurve.isEmpty()
+    const bool inCustom = (m_mode == "Custom");
+    const bool tempsBad = inCustom && !m_fanCurve.isEmpty()
+        && (!fanTempsMonotonic(m_fanCurve, "cpu_up", false) || !fanTempsMonotonic(m_fanCurve, "gpu_up", false));
+    const bool speedsBad = inCustom && !m_fanCurve.isEmpty()
         && (!fanSpeedsMonotonic(m_fanCurve, "cpu_speed") || !fanSpeedsMonotonic(m_fanCurve, "gpu_speed"));
 
     m_fanCurveTempsMalformed = tempsBad;
@@ -954,6 +959,7 @@ void BackendBridge::parseTelemetry(const QByteArray &output)
     const QJsonObject power = tel.value("power_state").toObject();
     const QJsonObject gpu = tel.value("gpu_telemetry").toObject();
 
+    const QString prevMode = m_mode;
     m_mode = tel.value("performance_mode").toString();
     m_quickCool = tel.value("quick_cool").toBool();
     m_cpuTemperature = thermal.value("cpu_temperature").toInt();
@@ -968,6 +974,10 @@ void BackendBridge::parseTelemetry(const QByteArray &output)
     pushTempHistory(m_cpuTemperature, m_gpuTemperature);
 
     emit telemetryChanged();
+    if (!prevMode.isEmpty() && m_mode != prevMode) {
+        // Switching modes changes EC fan table, RPM ceilings, and custom-mode state
+        refresh();
+    }
 }
 
 void BackendBridge::parseStatus(const QByteArray &output)

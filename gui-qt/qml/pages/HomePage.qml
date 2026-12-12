@@ -339,7 +339,9 @@ Controls.ScrollView {
                         Text {
                             id: pwrLbl
                             anchors.centerIn: parent
-                            text: Backend.spl + " / " + Backend.sppt + " / " + Backend.fppt + " W"
+                            text: Backend.mode === "Custom"
+                                ? (Backend.spl + " / " + Backend.sppt + " / " + Backend.fppt + " W")
+                                : "硬件预设功耗"
                             color: Theme.color.onSurfaceVariantColor
                             font.pixelSize: 11
                             font.weight: Font.Medium

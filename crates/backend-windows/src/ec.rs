@@ -302,11 +302,22 @@ impl WindowsBackend {
                 steps[group_idx * 3 - 1].gpu_speed
             };
 
+            let prev_cpu_up = if group_idx == 0 {
+                0
+            } else {
+                steps[group_idx * 3 - 1].cpu_up
+            };
+            let prev_gpu_up = if group_idx == 0 {
+                0
+            } else {
+                steps[group_idx * 3 - 1].gpu_up
+            };
+
             for attempt in 0..3 {
                 Self::index_write_locked(method, 19, mode)?;
                 Self::index_write_locked(method, 20, group_base)?;
                 Self::index_write_locked(method, 18, 155)?;
-                std::thread::sleep(Duration::from_millis(if attempt == 0 { 10 } else { 18 }));
+                std::thread::sleep(Duration::from_millis(if attempt == 0 { 12 } else { 20 }));
 
                 let mut batch = [FanCurveStep {
                     cpu_speed: 0,
@@ -319,6 +330,8 @@ impl WindowsBackend {
                 let mut monotonic = true;
                 let mut last_cpu = prev_cpu;
                 let mut last_gpu = prev_gpu;
+                let mut last_cpu_up = prev_cpu_up;
+                let mut last_gpu_up = prev_gpu_up;
 
                 for offset in 0..count {
                     let base = 48 + (offset * 9) as u8;
@@ -331,11 +344,24 @@ impl WindowsBackend {
                         gpu_up: Self::index_read_locked(method, base + 6)?,
                     };
                     let abs_step = group_idx * 3 + offset;
-                    if abs_step > 0 && (parsed.cpu_speed < last_cpu || parsed.gpu_speed < last_gpu) {
+                    if parsed.cpu_up < 10 || parsed.gpu_up < 10 {
+                        monotonic = false;
+                    }
+                    if mode == 3 && abs_step < 9 && (parsed.cpu_up > 100 || parsed.gpu_up > 100) {
+                        monotonic = false;
+                    }
+                    if abs_step > 0
+                        && (parsed.cpu_speed < last_cpu
+                            || parsed.gpu_speed < last_gpu
+                            || parsed.cpu_up < last_cpu_up
+                            || parsed.gpu_up < last_gpu_up)
+                    {
                         monotonic = false;
                     }
                     last_cpu = parsed.cpu_speed;
                     last_gpu = parsed.gpu_speed;
+                    last_cpu_up = parsed.cpu_up;
+                    last_gpu_up = parsed.gpu_up;
                     batch[offset] = parsed;
                 }
                 Self::index_write_locked(method, 25, 0)?;
