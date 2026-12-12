@@ -818,13 +818,17 @@ static ssize_t power_limits_store(struct device *dev, struct device_attribute *a
 		ret = yl16x_ec_write_locked(data, 112, flags);
 	}
 	if (!ret)
+		ret = yl16x_notify_ec_locked(data);
+	if (!ret)
+		ret = yl16x_ec_write_locked(data, 198, (u8)tjmax);
+	if (!ret)
+		ret = yl16x_notify_ec_locked(data);
+	if (!ret)
 		ret = yl16x_ec_write_locked(data, 195, (u8)spl);
 	if (!ret)
 		ret = yl16x_ec_write_locked(data, 196, (u8)sppt);
 	if (!ret)
 		ret = yl16x_ec_write_locked(data, 197, (u8)fppt);
-	if (!ret)
-		ret = yl16x_ec_write_locked(data, 198, (u8)tjmax);
 	if (!ret)
 		ret = yl16x_ec_write_locked(data, 199, 183);
 	if (!ret)

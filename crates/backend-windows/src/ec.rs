@@ -578,6 +578,9 @@ impl Backend for WindowsBackend {
                 Self::notify_ec_locked(&method)?;
             }
         }
+        // Performance mode changes the hardware fan ceiling in EC RAM 6/7.
+        self.cached_cpu_max_rpm.store(0, Ordering::Relaxed);
+        self.cached_gpu_max_rpm.store(0, Ordering::Relaxed);
         Ok(())
     }
 
@@ -606,6 +609,8 @@ impl Backend for WindowsBackend {
     fn set_power_limits(&self, limits: PowerLimits) -> CoreResult<()> {
         limits.validate()?;
         let method = self.lock_wmi()?;
+        // Match official Page1ViewModel / Central.WMI.Wmi sequence:
+        // 1) SetTjControl(flag): RAM[112] bit4 + NotifyEC
         let flags = Self::ec_read_locked(&method, 112)?;
         let flags = if limits.tjmax_enabled {
             flags | 0x10
@@ -613,10 +618,16 @@ impl Backend for WindowsBackend {
             flags & !0x10
         };
         Self::ec_write_locked(&method, 112, flags)?;
+        Self::notify_ec_locked(&method)?;
+
+        // 2) SetTjMax(val): RAM[198] + NotifyEC
+        Self::ec_write_locked(&method, 198, limits.tjmax)?;
+        Self::notify_ec_locked(&method)?;
+
+        // 3) SetSPL / SetsPPT / SetfPPT: RAM[195..197] + commit 199=183 + NotifyEC
         Self::ec_write_locked(&method, 195, limits.spl)?;
         Self::ec_write_locked(&method, 196, limits.sppt)?;
         Self::ec_write_locked(&method, 197, limits.fppt)?;
-        Self::ec_write_locked(&method, 198, limits.tjmax)?;
         Self::ec_write_locked(&method, 199, 183)?;
         Self::notify_ec_locked(&method)
     }
@@ -1019,6 +1030,9 @@ impl Backend for WindowsBackend {
                 cpu_temperature: cpu,
                 gpu_temperature: gpu,
             };
+            // Refresh fan RPM ceilings on full status queries (mode/AC/BIOS can alter EC RAM 6/7).
+            self.cached_cpu_max_rpm.store(0, Ordering::Relaxed);
+            self.cached_gpu_max_rpm.store(0, Ordering::Relaxed);
             let fan_state = self.fan_state_locked(&method)?;
 
             let mode_code = Self::index_read_locked(&method, 96)?;

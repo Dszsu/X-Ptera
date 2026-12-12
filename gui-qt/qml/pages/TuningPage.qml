@@ -14,6 +14,8 @@ Controls.ScrollView {
     property int draftFppt: 85
     property int draftTjmax: 95
     property bool draftTjmaxEnabled: false
+    property bool powerDirty: false
+    property bool dismissedOfficialHint: false
     property var draftFanCurve: []
     property bool fanDirty: false
 
@@ -25,11 +27,13 @@ Controls.ScrollView {
     readonly property int tjmaxMax: Math.min(105, Math.max(100, Backend.tjmax > 0 ? Backend.tjmax : 100))
 
     function syncFromBackend() {
-        if (!splSlider.pressed) draftSpl = Math.max(15, Math.min(splMax, Backend.spl || 65))
-        if (!spptSlider.pressed) draftSppt = Math.max(draftSpl, Math.min(spptMax, Backend.sppt || draftSpl))
-        if (!fpptSlider.pressed) draftFppt = Math.max(draftSppt, Math.min(fpptMax, Backend.fppt || draftSppt))
-        if (!tjmaxSlider.pressed) draftTjmax = Math.max(tjmaxMin, Math.min(tjmaxMax, Backend.tjmax || 95))
-        draftTjmaxEnabled = Backend.tjmaxEnabled
+        if (!powerDirty) {
+            if (!splSlider.pressed) draftSpl = Math.max(15, Math.min(splMax, Backend.spl || 65))
+            if (!spptSlider.pressed) draftSppt = Math.max(draftSpl, Math.min(spptMax, Backend.sppt || draftSpl))
+            if (!fpptSlider.pressed) draftFppt = Math.max(draftSppt, Math.min(fpptMax, Backend.fppt || draftSppt))
+            if (!tjmaxSlider.pressed) draftTjmax = Math.max(tjmaxMin, Math.min(tjmaxMax, Backend.tjmax || 95))
+            draftTjmaxEnabled = Backend.tjmaxEnabled
+        }
 
         if (!fanDirty && Backend.fanCurve && Backend.fanCurve.length === 10) {
             var copy = []
@@ -53,11 +57,66 @@ Controls.ScrollView {
     Connections {
         target: Backend
         function onSettingsChanged() { page.syncFromBackend() }
+        function onDiagnosticsChanged() {
+            if (!Backend.officialAppRunning) {
+                page.dismissedOfficialHint = false
+            }
+        }
     }
 
     ColumnLayout {
         width: page.availableWidth
         spacing: 14
+
+        // Hint 1: Official ControlCenter background process contention notice
+        Rectangle {
+            readonly property bool conflictVisible: Backend.officialAppRunning && !page.dismissedOfficialHint
+            visible: opacity > 0.01
+            opacity: conflictVisible ? 1.0 : 0.0
+            clip: true
+            Layout.fillWidth: true
+            Layout.leftMargin: 24
+            Layout.rightMargin: 24
+            Layout.topMargin: conflictVisible ? 6 : 0
+            Layout.preferredHeight: conflictVisible ? (conflictRow.implicitHeight + 16) : 0
+            radius: 18
+            color: Theme.color.secondaryContainer
+
+            Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+            Behavior on Layout.preferredHeight { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+            Behavior on color { ColorAnimation { duration: 240; easing.type: Easing.OutCubic } }
+
+            RowLayout {
+                id: conflictRow
+                anchors.fill: parent
+                anchors.margins: 8
+                anchors.leftMargin: 14
+                anchors.rightMargin: 10
+                spacing: 12
+
+                Text {
+                    text: "error"
+                    font.family: Theme.iconFont.name
+                    font.pixelSize: 18
+                    color: Theme.color.onSecondaryContainerColor
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: "检测到官方控制台正在后台运行：双方共用 EC 通道且官方不从 EC 回读设置，同时运行可能互相覆盖或串档，建议退出后再调校。"
+                    color: Theme.color.onSecondaryContainerColor
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
+
+                Button {
+                    text: "知道了"
+                    type: "text"
+                    implicitHeight: 32
+                    onClicked: page.dismissedOfficialHint = true
+                }
+            }
+        }
 
         // Context notice banner with smooth animated expand/collapse when toggling Custom Mode
         Rectangle {
@@ -68,7 +127,7 @@ Controls.ScrollView {
             Layout.fillWidth: true
             Layout.leftMargin: 24
             Layout.rightMargin: 24
-            Layout.topMargin: bannerVisible ? 6 : 0
+            Layout.topMargin: (bannerVisible && !(Backend.officialAppRunning && !page.dismissedOfficialHint)) ? 6 : 0
             Layout.preferredHeight: bannerVisible ? (bannerRow.implicitHeight + 18) : 0
             radius: 18
             color: Theme.color.tertiaryContainer
@@ -120,7 +179,7 @@ Controls.ScrollView {
             Layout.fillWidth: true
             Layout.leftMargin: 24
             Layout.rightMargin: 24
-            Layout.topMargin: Backend.mode === "Custom" ? 6 : 0
+            Layout.topMargin: (Backend.mode === "Custom" && !(Backend.officialAppRunning && !page.dismissedOfficialHint)) ? 6 : 0
             Layout.preferredHeight: powerCol.implicitHeight + 32
 
             ColumnLayout {
@@ -157,23 +216,21 @@ Controls.ScrollView {
                             text: "低噪 35W"
                             icon: "eco"
                             type: "assist"
-                            onClicked: { page.draftSpl = 35; page.draftSppt = 45; page.draftFppt = 55 }
+                            onClicked: { page.draftSpl = 35; page.draftSppt = 45; page.draftFppt = 55; page.powerDirty = true }
                         }
                         Chip {
                             text: "均衡 55W"
                             icon: "balance"
                             type: "assist"
-                            onClicked: { page.draftSpl = 50; page.draftSppt = 55; page.draftFppt = 70 }
+                            onClicked: { page.draftSpl = 50; page.draftSppt = 55; page.draftFppt = 70; page.powerDirty = true }
                         }
                         Chip {
                             text: "还原 EC 当前"
                             icon: "history"
                             type: "assist"
                             onClicked: {
-                                page.draftSpl = Math.max(15, Backend.spl || 45)
-                                page.draftSppt = Math.max(page.draftSpl, Backend.sppt || page.draftSpl)
-                                page.draftFppt = Math.max(page.draftSppt, Backend.fppt || page.draftSppt)
-                                page.draftTjmax = Math.max(page.tjmaxMin, Math.min(page.tjmaxMax, Backend.tjmax || 95))
+                                page.powerDirty = false
+                                page.syncFromBackend()
                             }
                         }
                     }
@@ -207,6 +264,7 @@ Controls.ScrollView {
                                 page.draftSpl = Math.round(v)
                                 if (page.draftSppt < page.draftSpl) page.draftSppt = page.draftSpl
                                 if (page.draftFppt < page.draftSppt) page.draftFppt = page.draftSppt
+                                page.powerDirty = true
                             }
                         }
                     }
@@ -235,6 +293,7 @@ Controls.ScrollView {
                                 page.draftSppt = Math.round(v)
                                 if (page.draftSpl > page.draftSppt) page.draftSpl = page.draftSppt
                                 if (page.draftFppt < page.draftSppt) page.draftFppt = page.draftSppt
+                                page.powerDirty = true
                             }
                         }
                     }
@@ -263,6 +322,7 @@ Controls.ScrollView {
                                 page.draftFppt = Math.round(v)
                                 if (page.draftSppt > page.draftFppt) page.draftSppt = page.draftFppt
                                 if (page.draftSpl > page.draftSppt) page.draftSpl = page.draftSppt
+                                page.powerDirty = true
                             }
                         }
                     }
@@ -270,7 +330,7 @@ Controls.ScrollView {
 
                 Rectangle { Layout.fillWidth: true; height: 1; color: Theme.color.outlineVariant }
 
-                // TjMax row
+                // TjMax row (matches official ControlCenter TjMaxBtn + tjMax slider 85..100°C)
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 18
@@ -279,7 +339,10 @@ Controls.ScrollView {
                         autoToggle: false
                         checked: page.draftTjmaxEnabled
                         text: "启用自定义 TjMax 温度墙"
-                        onToggled: function(next) { page.draftTjmaxEnabled = next }
+                        onToggled: function(next) {
+                            page.draftTjmaxEnabled = next
+                            page.powerDirty = true
+                        }
                     }
 
                     Slider {
@@ -290,7 +353,10 @@ Controls.ScrollView {
                         from: page.tjmaxMin; to: page.tjmaxMax; stepSize: 1; snapMode: true
                         value: page.draftTjmax
                         enabled: page.draftTjmaxEnabled
-                        onMovedTo: function(v) { page.draftTjmax = Math.round(v) }
+                        onMovedTo: function(v) {
+                            page.draftTjmax = Math.round(v)
+                            page.powerDirty = true
+                        }
                     }
 
                     Rectangle {
@@ -319,13 +385,16 @@ Controls.ScrollView {
                         text: "重读硬件"
                         icon: "refresh"
                         type: "outlined"
-                        onClicked: { page.fanDirty = false; Backend.refresh() }
+                        onClicked: { page.powerDirty = false; page.fanDirty = false; Backend.refresh() }
                     }
                     Button {
-                        text: "应用功耗与温度墙"
+                        text: page.powerDirty ? "应用功耗与温度墙 *" : "应用功耗与温度墙"
                         icon: "check"
                         type: "filled"
-                        onClicked: Backend.setPowerLimits(page.draftSpl, page.draftSppt, page.draftFppt, page.draftTjmax, page.draftTjmaxEnabled)
+                        onClicked: {
+                            page.powerDirty = false
+                            Backend.setPowerLimits(page.draftSpl, page.draftSppt, page.draftFppt, page.draftTjmax, page.draftTjmaxEnabled)
+                        }
                     }
                 }
             }
@@ -378,6 +447,57 @@ Controls.ScrollView {
                             { text: "双扇同步", icon: "link", selected: fanCanvas.editTarget === 2 }
                         ]
                         onClicked: function(idx) { fanCanvas.editTarget = idx }
+                    }
+                }
+
+                // Hint 2: Malformed EC fan curve notice (e.g., official ControlCenter concurrent write race)
+                Rectangle {
+                    readonly property bool anomalyVisible: Backend.fanCurveTempsMalformed || Backend.fanCurveSpeedsMalformed
+                    visible: opacity > 0.01
+                    opacity: anomalyVisible ? 1.0 : 0.0
+                    clip: true
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: anomalyVisible ? (anomalyRow.implicitHeight + 14) : 0
+                    radius: 14
+                    color: Theme.color.errorContainer
+
+                    Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                    Behavior on Layout.preferredHeight { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                    Behavior on color { ColorAnimation { duration: 220; easing.type: Easing.OutCubic } }
+
+                    RowLayout {
+                        id: anomalyRow
+                        anchors.fill: parent
+                        anchors.margins: 7
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 10
+                        spacing: 10
+
+                        Text {
+                            text: "error"
+                            font.family: Theme.iconFont.name
+                            font.pixelSize: 18
+                            color: Theme.color.onErrorContainerColor
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: Backend.fanCurveAnomalyHint
+                            color: Theme.color.onErrorContainerColor
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                        }
+
+                        Button {
+                            text: "一键修复"
+                            icon: "check"
+                            type: "filledTonal"
+                            implicitHeight: 34
+                            onClicked: {
+                                page.fanDirty = false
+                                Backend.repairFanCurve(page.draftFanCurve)
+                            }
+                        }
                     }
                 }
 

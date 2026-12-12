@@ -38,12 +38,37 @@ Item {
         return Math.max(0, Math.min(Math.floor(maxRpm / 100), Math.round(pct * maxRpm / 10000)))
     }
 
-    function stepTemp(i) {
+    function rawStepTemp(i, isGpu) {
         if (!steps || i >= steps.length) return (i + 1) * 10
         var s = steps[i]
-        var t = (editTarget === 1) ? s.gpu_up : s.cpu_up
-        if (t >= 200 || t === 0) return Math.min(100, (i + 1) * 10)
-        return Math.max(10, Math.min(100, t))
+        var t = isGpu ? s.gpu_up : s.cpu_up
+        if (i === 9 && (t >= 200 || t === 0)) return 100
+        return t
+    }
+
+    function tempsAreStrictlyMonotonic(isGpu) {
+        if (!steps || steps.length < 10) return false
+        var prev = 0
+        for (var i = 0; i < 10; ++i) {
+            var t = rawStepTemp(i, isGpu)
+            if (t < 10 || t > 100 || t <= prev) return false
+            prev = t
+        }
+        return true
+    }
+
+    function stepTempForTarget(i, isGpu) {
+        // Official ControlCenter resets can leave garbled/non-monotonic EC temperature thresholds
+        // (e.g. step 0=30, step 1=60, step 2=30). Fall back to the canonical 10..100°C grid
+        // whenever EC temperatures are not strictly increasing so the curve never folds backward.
+        if (tempsAreStrictlyMonotonic(isGpu)) {
+            return rawStepTemp(i, isGpu)
+        }
+        return Math.min(100, (i + 1) * 10)
+    }
+
+    function stepTemp(i) {
+        return stepTempForTarget(i, editTarget === 1)
     }
 
     function xForTemp(t) {
@@ -64,10 +89,14 @@ Item {
 
     onStepsChanged: canvas.requestPaint()
     onEditTargetChanged: canvas.requestPaint()
+    onCpuMaxRpmChanged: canvas.requestPaint()
+    onGpuMaxRpmChanged: canvas.requestPaint()
     onLiveCpuTempChanged: canvas.requestPaint()
     onLiveGpuTempChanged: canvas.requestPaint()
     onActiveStepChanged: canvas.requestPaint()
     onHoveredStepChanged: canvas.requestPaint()
+    onWidthChanged: canvas.requestPaint()
+    onHeightChanged: canvas.requestPaint()
     Connections {
         target: StyleManager
         function onCurrentSchemeChanged() { canvas.requestPaint() }
@@ -85,7 +114,7 @@ Item {
             var h = height - editor.padT - editor.padB
             if (w <= 10 || h <= 10) return
 
-            ctx.font = "11px 'Microsoft YaHei UI'"
+            ctx.font = Qt.platform.os === "windows" ? "11px 'Microsoft YaHei UI'" : "11px sans-serif"
             ctx.lineWidth = 1
             for (var p = 0; p <= 100; p += 20) {
                 var y = editor.yForPercent(p)
@@ -130,14 +159,13 @@ Item {
             if (!editor.steps || editor.steps.length < 10) return
 
             function drawCurve(isGpu, isPrimary) {
-                var maxRpm = isGpu ? editor.gpuMaxRpm : editor.cpuMaxRpm
+                var maxRpm = editor.maxRpmForTarget(isGpu ? 1 : 0)
                 var strokeCol = Qt.color(isGpu ? editor.gpuColor : editor.cpuColor)
                 var pts = []
                 for (var i = 0; i < 10; ++i) {
                     var s = editor.steps[i]
                     var raw = isGpu ? s.gpu_speed : s.cpu_speed
-                    var tempVal = isGpu ? s.gpu_up : s.cpu_up
-                    if (tempVal >= 200 || tempVal === 0) tempVal = Math.min(100, (i + 1) * 10)
+                    var tempVal = editor.stepTempForTarget(i, isGpu)
                     var pct = editor.rawToPercent(raw, maxRpm)
                     pts.push({ x: editor.xForTemp(tempVal), y: editor.yForPercent(pct) })
                 }
@@ -160,6 +188,8 @@ Item {
                     if (j === 0) ctx.moveTo(pts[j].x, pts[j].y)
                     else ctx.lineTo(pts[j].x, pts[j].y)
                 }
+                ctx.lineJoin = "round"
+                ctx.lineCap = "round"
                 ctx.lineWidth = isPrimary ? 2.8 : 1.5
                 ctx.strokeStyle = isPrimary ? strokeCol : Qt.rgba(strokeCol.r, strokeCol.g, strokeCol.b, 0.45)
                 ctx.stroke()
@@ -203,8 +233,8 @@ Item {
         scale: shown ? 1.0 : 0.88
         Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
         Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutBack } }
-        Behavior on x { NumberAnimation { duration: 75; easing.type: Easing.OutQuad } }
-        Behavior on y { NumberAnimation { duration: 75; easing.type: Easing.OutQuad } }
+        Behavior on x { enabled: editor.activeStep < 0; NumberAnimation { duration: 75; easing.type: Easing.OutQuad } }
+        Behavior on y { enabled: editor.activeStep < 0; NumberAnimation { duration: 75; easing.type: Easing.OutQuad } }
         radius: 12
         color: Theme.color.inverseSurface
         implicitHeight: 30
@@ -235,15 +265,36 @@ Item {
     MouseArea {
         anchors.fill: parent
         hoverEnabled: true
+        preventStealing: true
         cursorShape: (editor.hoveredStep >= 1 || editor.activeStep >= 1) ? Qt.SizeVerCursor : Qt.ArrowCursor
 
-        function findNearestStep(mx, my) {
-            if (!editor.steps || editor.steps.length < 10) return -1
-            var isGpu = (editor.editTarget === 1)
-            var maxRpm = editor.maxRpmForTarget(editor.editTarget)
-            var best = -1
-            var bestDist = 26
+        property var dragBaseSteps: []
+
+        function cloneSteps(src) {
+            var copy = []
+            if (!src || src.length < 10) return copy
             for (var i = 0; i < 10; ++i) {
+                var o = src[i]
+                copy.push({
+                    cpu_speed: o.cpu_speed,
+                    gpu_speed: o.gpu_speed,
+                    cpu_down: o.cpu_down,
+                    cpu_up: o.cpu_up,
+                    gpu_down: o.gpu_down,
+                    gpu_up: o.gpu_up
+                })
+            }
+            return copy
+        }
+
+        function findHitStep(mx, my, allowColumnSnap) {
+            if (!editor.steps || editor.steps.length < 10) return { idx: -1, direct: false }
+            var isGpu = (editor.editTarget === 1)
+            var maxRpm = editor.maxRpmForTarget(isGpu ? 1 : 0)
+            var best = -1
+            var bestDist = 28
+            // Prefer draggable nodes (1..9) over locked step 0
+            for (var i = 1; i < 10; ++i) {
                 var s = editor.steps[i]
                 var raw = isGpu ? s.gpu_speed : s.cpu_speed
                 var px = editor.xForTemp(editor.stepTemp(i))
@@ -254,48 +305,69 @@ Item {
                     best = i
                 }
             }
-            return best
+            if (best >= 1) return { idx: best, direct: true }
+
+            // On press inside the plot area, snap to nearest draggable step column so users can click-and-drag freely
+            if (allowColumnSnap && mx >= editor.padL - 12 && mx <= editor.width - editor.padR + 12
+                && my >= editor.padT - 12 && my <= editor.height - editor.padB + 12) {
+                var bestX = 48
+                for (var j = 1; j < 10; ++j) {
+                    var cx = editor.xForTemp(editor.stepTemp(j))
+                    var dx = Math.abs(mx - cx)
+                    if (dx < bestX) {
+                        bestX = dx
+                        best = j
+                    }
+                }
+                if (best >= 1) return { idx: best, direct: false }
+            }
+
+            // Fallback hover for step 0 tooltip only
+            if (!allowColumnSnap) {
+                var s0 = editor.steps[0]
+                var raw0 = isGpu ? s0.gpu_speed : s0.cpu_speed
+                var px0 = editor.xForTemp(editor.stepTemp(0))
+                var py0 = editor.yForPercent(editor.rawToPercent(raw0, maxRpm))
+                if (Math.hypot(mx - px0, my - py0) < 22) return { idx: 0, direct: true }
+            }
+            return { idx: -1, direct: false }
         }
 
         function dragStepToY(idx, my) {
-            if (idx < 1 || !editor.steps || editor.steps.length < 10) return
+            var base = (dragBaseSteps && dragBaseSteps.length === 10) ? dragBaseSteps : editor.steps
+            if (idx < 1 || !base || base.length < 10) return
             var pct = editor.percentForY(my)
-            var copy = []
-            for (var i = 0; i < 10; ++i) {
-                var o = editor.steps[i]
-                copy.push({
-                    cpu_speed: o.cpu_speed,
-                    gpu_speed: o.gpu_speed,
-                    cpu_down: o.cpu_down,
-                    cpu_up: o.cpu_up,
-                    gpu_down: o.gpu_down,
-                    gpu_up: o.gpu_up
-                })
-            }
+            var copy = cloneSteps(base)
 
             if (editor.editTarget === 0 || editor.editTarget === 2) {
-                var rawCpu = editor.percentToRaw(pct, editor.cpuMaxRpm)
+                var rawCpu = editor.percentToRaw(pct, editor.maxRpmForTarget(0))
                 copy[idx].cpu_speed = rawCpu
                 for (var a = 1; a < idx; ++a) if (copy[a].cpu_speed > rawCpu) copy[a].cpu_speed = rawCpu
                 for (var b = idx + 1; b < 10; ++b) if (copy[b].cpu_speed < rawCpu) copy[b].cpu_speed = rawCpu
             }
             if (editor.editTarget === 1 || editor.editTarget === 2) {
-                var rawGpu = editor.percentToRaw(pct, editor.gpuMaxRpm)
+                var rawGpu = editor.percentToRaw(pct, editor.maxRpmForTarget(1))
                 copy[idx].gpu_speed = rawGpu
                 for (var c = 1; c < idx; ++c) if (copy[c].gpu_speed > rawGpu) copy[c].gpu_speed = rawGpu
                 for (var d = idx + 1; d < 10; ++d) if (copy[d].gpu_speed < rawGpu) copy[d].gpu_speed = rawGpu
             }
 
-            editor.steps = copy
+            // Emit only (do NOT imperatively assign `editor.steps = copy`, which breaks declarative QML bindings!)
             editor.stepsModified(copy)
-            canvas.requestPaint()
         }
 
         onPressed: function(mouse) {
-            var hit = findNearestStep(mouse.x, mouse.y)
-            if (hit >= 1) {
-                editor.activeStep = hit
-                dragStepToY(hit, mouse.y)
+            var hit = findHitStep(mouse.x, mouse.y, true)
+            if (hit.idx >= 1) {
+                mouse.accepted = true
+                editor.activeStep = hit.idx
+                editor.hoveredStep = hit.idx
+                dragBaseSteps = cloneSteps(editor.steps)
+                if (!hit.direct) {
+                    dragStepToY(hit.idx, mouse.y)
+                }
+            } else {
+                mouse.accepted = false
             }
         }
 
@@ -303,11 +375,18 @@ Item {
             if (pressed && editor.activeStep >= 1) {
                 dragStepToY(editor.activeStep, mouse.y)
             } else {
-                editor.hoveredStep = findNearestStep(mouse.x, mouse.y)
+                editor.hoveredStep = findHitStep(mouse.x, mouse.y, false).idx
             }
         }
 
-        onReleased: editor.activeStep = -1
+        onReleased: {
+            editor.activeStep = -1
+            dragBaseSteps = []
+        }
+        onCanceled: {
+            editor.activeStep = -1
+            dragBaseSteps = []
+        }
         onExited: if (!pressed) editor.hoveredStep = -1
     }
 }

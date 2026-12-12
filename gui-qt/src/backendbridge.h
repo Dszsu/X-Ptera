@@ -73,9 +73,13 @@ class BackendBridge : public QObject
     Q_PROPERTY(bool winKeyLocked READ winKeyLocked NOTIFY settingsChanged)
     Q_PROPERTY(bool fnKeyLocked READ fnKeyLocked NOTIFY settingsChanged)
 
-    // Diagnostics
+    // Diagnostics & Compatibility Hints
     Q_PROPERTY(QString message READ message NOTIFY settingsChanged)
     Q_PROPERTY(QStringList log READ log NOTIFY logChanged)
+    Q_PROPERTY(bool officialAppRunning READ officialAppRunning NOTIFY diagnosticsChanged)
+    Q_PROPERTY(bool fanCurveTempsMalformed READ fanCurveTempsMalformed NOTIFY settingsChanged)
+    Q_PROPERTY(bool fanCurveSpeedsMalformed READ fanCurveSpeedsMalformed NOTIFY settingsChanged)
+    Q_PROPERTY(QString fanCurveAnomalyHint READ fanCurveAnomalyHint NOTIFY settingsChanged)
 
 public:
     explicit BackendBridge(QObject *parent = nullptr);
@@ -138,6 +142,10 @@ public:
 
     QString message() const { return m_message; }
     QStringList log() const { return m_log; }
+    bool officialAppRunning() const { return m_officialAppRunning; }
+    bool fanCurveTempsMalformed() const { return m_fanCurveTempsMalformed; }
+    bool fanCurveSpeedsMalformed() const { return m_fanCurveSpeedsMalformed; }
+    QString fanCurveAnomalyHint() const { return m_fanCurveAnomalyHint; }
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void refreshTelemetry();
@@ -154,6 +162,7 @@ public:
     Q_INVOKABLE void setFnKeyLock(bool enabled);
     Q_INVOKABLE void setAutoPowerOn(bool enabled);
     Q_INVOKABLE void setFanCurve(const QVariantList &curve);
+    Q_INVOKABLE void repairFanCurve(const QVariantList &curve);
     Q_INVOKABLE void resetFanCurveDefault();
     Q_INVOKABLE void setFanSensitivity(const QString &mode);
     Q_INVOKABLE void setEcSleep(bool enabled, int days);
@@ -166,10 +175,14 @@ signals:
     void settingsChanged();
     void busyChanged();
     void logChanged();
+    void diagnosticsChanged();
     void toastRequested(const QString &text, bool isError);
 
 private:
     void setBusyCount(int delta);
+    void writeFanCurveInternal(const QVariantList &curve, bool repairSpeeds, const QString &successToast);
+    void updateOfficialAppRunning(bool running);
+    void updateFanCurveAnomalyState(bool logOnDetect);
     void dispatchOptimisticWrite(const QString &logLabel,
                                  std::function<void()> rollbackFn,
                                  std::function<int(void *, char **)> workerFn,
@@ -244,6 +257,11 @@ private:
 
     QString m_message;
     QStringList m_log;
+    bool m_officialAppRunning = false;
+    bool m_fanCurveTempsMalformed = false;
+    bool m_fanCurveSpeedsMalformed = false;
+    QString m_fanCurveAnomalyHint;
+    bool m_loggedCurveAnomaly = false;
 };
 
 #endif

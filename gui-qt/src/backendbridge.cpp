@@ -14,6 +14,17 @@
 #include <cstdint>
 #include <vector>
 
+#ifdef Q_OS_WINDOWS
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <tlhelp32.h>
+#endif
+
 namespace {
 
 using FnFreeString = void (*)(char *);
@@ -145,6 +156,134 @@ struct FfiApi {
     }
 };
 
+bool isOfficialControlCenterRunning()
+{
+#ifdef Q_OS_WINDOWS
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    bool found = false;
+    if (Process32FirstW(snap, &entry)) {
+        do {
+            if (_wcsicmp(entry.szExeFile, L"ControlCenter.exe") == 0) {
+                found = true;
+                break;
+            }
+        } while (Process32NextW(snap, &entry));
+    }
+    CloseHandle(snap);
+    return found;
+#else
+    return false;
+#endif
+}
+
+bool fanTempsMonotonic(const QVariantList &curve, const QString &upKey)
+{
+    if (curve.size() != 10) {
+        return false;
+    }
+    int prev = 0;
+    for (int step = 0; step < 10; ++step) {
+        int up = curve.at(step).toMap().value(upKey).toInt();
+        if (step == 9 && (up >= 200 || up == 0)) {
+            up = 100;
+        }
+        if (up < 10 || up > 100 || up <= prev) {
+            return false;
+        }
+        prev = up;
+    }
+    return true;
+}
+
+bool fanSpeedsMonotonic(const QVariantList &curve, const QString &speedKey)
+{
+    if (curve.size() != 10) {
+        return false;
+    }
+    int prev = 0;
+    for (int step = 0; step < 10; ++step) {
+        const int speed = curve.at(step).toMap().value(speedKey).toInt();
+        if (speed < 0 || speed < prev) {
+            return false;
+        }
+        prev = speed;
+    }
+    return true;
+}
+
+void sanitizeFanCurveData(const QVariantList &input,
+                          bool fixSpeeds,
+                          QVariantList &outCurve,
+                          std::vector<uint8_t> &outBytes,
+                          bool &fixedTemps,
+                          bool &fixedSpeeds)
+{
+    const bool fixCpuTemps = !fanTempsMonotonic(input, "cpu_up");
+    const bool fixGpuTemps = !fanTempsMonotonic(input, "gpu_up");
+    fixedTemps = fixCpuTemps || fixGpuTemps;
+    fixedSpeeds = false;
+
+    outCurve.clear();
+    outCurve.reserve(10);
+    for (int step = 0; step < 10; ++step) {
+        QVariantMap row = input.at(step).toMap();
+        const int canonDown = (step == 0) ? 0 : (step * 10 - 5);
+        const int canonUp = (step == 9) ? 255 : ((step + 1) * 10);
+        if (fixCpuTemps) {
+            row.insert("cpu_down", canonDown);
+            row.insert("cpu_up", canonUp);
+        }
+        if (fixGpuTemps) {
+            row.insert("gpu_down", canonDown);
+            row.insert("gpu_up", canonUp);
+        }
+        outCurve.append(row);
+    }
+
+    if (fixSpeeds) {
+        auto repairChannel = [&](const QString &key) {
+            QVariantMap s0 = outCurve[0].toMap();
+            QVariantMap s1 = outCurve[1].toMap();
+            if (s0.value(key).toInt() > s1.value(key).toInt()) {
+                s0.insert(key, 0);
+                outCurve[0] = s0;
+                fixedSpeeds = true;
+            }
+            int prev = outCurve[0].toMap().value(key).toInt();
+            for (int step = 1; step < 10; ++step) {
+                QVariantMap row = outCurve[step].toMap();
+                const int val = row.value(key).toInt();
+                if (val < prev) {
+                    row.insert(key, prev);
+                    outCurve[step] = row;
+                    fixedSpeeds = true;
+                } else {
+                    prev = val;
+                }
+            }
+        };
+        repairChannel("cpu_speed");
+        repairChannel("gpu_speed");
+    }
+
+    outBytes.assign(90, 0);
+    for (int step = 0; step < 10; ++step) {
+        const QVariantMap row = outCurve.at(step).toMap();
+        const int b = step * 9;
+        outBytes[b] = static_cast<uint8_t>(std::clamp(row.value("cpu_speed").toInt(), 0, 255));
+        outBytes[b + 1] = static_cast<uint8_t>(std::clamp(row.value("gpu_speed").toInt(), 0, 255));
+        outBytes[b + 3] = static_cast<uint8_t>(std::clamp(row.value("cpu_down").toInt(), 0, 255));
+        outBytes[b + 4] = static_cast<uint8_t>(std::clamp(row.value("cpu_up").toInt(), 0, 255));
+        outBytes[b + 5] = static_cast<uint8_t>(std::clamp(row.value("gpu_down").toInt(), 0, 255));
+        outBytes[b + 6] = static_cast<uint8_t>(std::clamp(row.value("gpu_up").toInt(), 0, 255));
+    }
+}
+
 } // namespace
 
 class FfiWorker : public QObject
@@ -196,7 +335,9 @@ void BackendBridge::refresh()
                 err = m_worker->api.takeString(cerr);
             }
         }
-        QMetaObject::invokeMethod(this, [this, ok, json, err]() {
+        const bool officialRunning = isOfficialControlCenterRunning();
+        QMetaObject::invokeMethod(this, [this, ok, json, err, officialRunning]() {
+            updateOfficialAppRunning(officialRunning);
             if (ok) {
                 parseStatus(json);
             } else {
@@ -227,8 +368,10 @@ void BackendBridge::refreshTelemetry()
                 ok = true;
             }
         }
-        QMetaObject::invokeMethod(this, [this, ok, json]() {
+        const bool officialRunning = isOfficialControlCenterRunning();
+        QMetaObject::invokeMethod(this, [this, ok, json, officialRunning]() {
             m_telemetryPending.store(false);
+            updateOfficialAppRunning(officialRunning);
             // Ignore stale telemetry if a user write is currently in-flight
             if (ok && m_inflightWrites == 0) {
                 parseTelemetry(json);
@@ -574,37 +717,90 @@ void BackendBridge::setAutoPowerOn(bool enabled)
         });
 }
 
-void BackendBridge::setFanCurve(const QVariantList &curve)
+void BackendBridge::updateOfficialAppRunning(bool running)
+{
+    if (m_officialAppRunning == running) {
+        return;
+    }
+    m_officialAppRunning = running;
+    appendLog(running
+                  ? "[WARN] 检测到官方 ControlCenter.exe 正在后台运行，可能互相覆盖或串改 EC 数据"
+                  : "[INFO] 后台官方 ControlCenter.exe 已退出");
+    emit diagnosticsChanged();
+}
+
+void BackendBridge::updateFanCurveAnomalyState(bool logOnDetect)
+{
+    const bool tempsBad = !m_fanCurve.isEmpty()
+        && (!fanTempsMonotonic(m_fanCurve, "cpu_up") || !fanTempsMonotonic(m_fanCurve, "gpu_up"));
+    const bool speedsBad = !m_fanCurve.isEmpty()
+        && (!fanSpeedsMonotonic(m_fanCurve, "cpu_speed") || !fanSpeedsMonotonic(m_fanCurve, "gpu_speed"));
+
+    m_fanCurveTempsMalformed = tempsBad;
+    m_fanCurveSpeedsMalformed = speedsBad;
+
+    if (tempsBad && speedsBad) {
+        m_fanCurveAnomalyHint = "检测到 EC 风扇温控阈值与档位转速存在串档异常（常见于官方控制台并发写入 EC 导致），当前已按标准温度轴兼容显示。";
+    } else if (tempsBad) {
+        m_fanCurveAnomalyHint = "检测到 EC 温控节点非单调/越界（常见于官方控制台并发写入串档），当前已自动按 10~100°C 标准轴兼容显示。";
+    } else if (speedsBad) {
+        m_fanCurveAnomalyHint = "检测到 EC 风扇档位转速存在倒挂（例如 0 档高于 1 档），可能由官方控制台并发写入串档或跨软件冲突引起。";
+    } else {
+        m_fanCurveAnomalyHint.clear();
+        m_loggedCurveAnomaly = false;
+    }
+
+    if ((tempsBad || speedsBad) && logOnDetect && !m_loggedCurveAnomaly) {
+        m_loggedCurveAnomaly = true;
+        appendLog(QString("[WARN] %1").arg(m_fanCurveAnomalyHint));
+    }
+}
+
+void BackendBridge::writeFanCurveInternal(const QVariantList &curve, bool repairSpeeds, const QString &successToast)
 {
     if (curve.size() != 10) {
         emit toastRequested("风扇曲线数据无效（需 10 档）", true);
         return;
     }
+
+    QVariantList sanitized;
+    std::vector<uint8_t> bytes;
+    bool fixedTemps = false;
+    bool fixedSpeeds = false;
+    sanitizeFanCurveData(curve, repairSpeeds, sanitized, bytes, fixedTemps, fixedSpeeds);
+
     const QVariantList prevCurve = m_fanCurve;
-    m_fanCurve = curve;
+    m_fanCurve = sanitized;
+    updateFanCurveAnomalyState(false);
     emit settingsChanged();
 
-    std::vector<uint8_t> bytes(90, 0);
-    for (int step = 0; step < 10; ++step) {
-        const QVariantMap row = curve.at(step).toMap();
-        const int b = step * 9;
-        bytes[b] = static_cast<uint8_t>(std::clamp(row.value("cpu_speed").toInt(), 0, 255));
-        bytes[b + 1] = static_cast<uint8_t>(std::clamp(row.value("gpu_speed").toInt(), 0, 255));
-        bytes[b + 3] = static_cast<uint8_t>(std::clamp(row.value("cpu_down").toInt(), 0, 255));
-        bytes[b + 4] = static_cast<uint8_t>(std::clamp(row.value("cpu_up").toInt(), 0, 255));
-        bytes[b + 5] = static_cast<uint8_t>(std::clamp(row.value("gpu_down").toInt(), 0, 255));
-        bytes[b + 6] = static_cast<uint8_t>(std::clamp(row.value("gpu_up").toInt(), 0, 255));
+    QString toast = successToast;
+    if (toast.isEmpty() && (fixedTemps || fixedSpeeds)) {
+        toast = "已自动修正异常 EC 风扇曲线节点并写入";
     }
 
     dispatchOptimisticWrite(
-        "set-fan-curve",
+        repairSpeeds ? "repair-fan-curve" : "set-fan-curve",
         [this, prevCurve]() {
             m_fanCurve = prevCurve;
+            updateFanCurveAnomalyState(false);
             emit settingsChanged();
         },
         [this, bytes = std::move(bytes)](void *h, char **cerr) {
             return m_worker->api.set_fan_curve(h, bytes.data(), bytes.size(), cerr);
-        });
+        },
+        false,
+        toast);
+}
+
+void BackendBridge::setFanCurve(const QVariantList &curve)
+{
+    writeFanCurveInternal(curve, false, QString());
+}
+
+void BackendBridge::repairFanCurve(const QVariantList &curve)
+{
+    writeFanCurveInternal(curve, true, "已修复异常风扇曲线并写回 EC");
 }
 
 void BackendBridge::resetFanCurveDefault()
@@ -862,6 +1058,7 @@ void BackendBridge::parseStatus(const QByteArray &output)
         m_fanCurve.append(row);
     }
 
+    updateFanCurveAnomalyState(true);
     m_message = "ready";
     m_ready = true;
     emit telemetryChanged();

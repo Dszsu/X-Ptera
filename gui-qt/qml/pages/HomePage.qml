@@ -321,11 +321,13 @@ Controls.ScrollView {
                     Md3RingGauge {
                         Layout.alignment: Qt.AlignHCenter
                         value: Backend.cpuTemperature
-                        maxValue: Math.max(105, Backend.tjmax > 0 ? Backend.tjmax + 5 : 105)
-                        ringColor: Backend.cpuTemperature >= (Backend.tjmax > 0 ? Math.max(85, Backend.tjmax - 8) : 85) ? "#EF4444" : page.cpuAccent
+                        maxValue: Math.max(105, (Backend.tjmaxEnabled && Backend.tjmax > 0) ? Backend.tjmax + 5 : 105)
+                        ringColor: Backend.cpuTemperature >= ((Backend.tjmaxEnabled && Backend.tjmax >= 75) ? Math.max(80, Backend.tjmax - 6) : 88) ? "#EF4444" : page.cpuAccent
                         mainText: Backend.cpuTemperature.toString()
                         unitText: "°C"
-                        subText: "TjMax " + (Backend.tjmax > 0 ? (Backend.tjmax + "°C") : "--")
+                        subText: (Backend.tjmaxEnabled && Backend.tjmax > 0)
+                            ? ("TjMax " + Backend.tjmax + "°C")
+                            : (Backend.cpuTemperature >= 88 ? "高负载" : "TjMax 默认")
                     }
 
                     Rectangle {
