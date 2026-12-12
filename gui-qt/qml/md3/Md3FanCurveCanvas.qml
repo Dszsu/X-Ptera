@@ -97,6 +97,12 @@ Item {
     onHoveredStepChanged: canvas.requestPaint()
     onWidthChanged: canvas.requestPaint()
     onHeightChanged: canvas.requestPaint()
+    onEnabledChanged: {
+        if (!enabled) {
+            activeStep = -1
+            hoveredStep = -1
+        }
+    }
     Connections {
         target: StyleManager
         function onCurrentSchemeChanged() { canvas.requestPaint() }
@@ -227,7 +233,7 @@ Item {
 
     Rectangle {
         id: tooltip
-        readonly property bool shown: (editor.activeStep >= 0 || editor.hoveredStep >= 0) && editor.steps && editor.steps.length === 10
+        readonly property bool shown: editor.enabled && (editor.activeStep >= 0 || editor.hoveredStep >= 0) && editor.steps && editor.steps.length === 10
         visible: opacity > 0.01
         opacity: shown ? 1.0 : 0.0
         scale: shown ? 1.0 : 0.88
@@ -266,7 +272,7 @@ Item {
         anchors.fill: parent
         hoverEnabled: true
         preventStealing: true
-        cursorShape: (editor.hoveredStep >= 1 || editor.activeStep >= 1) ? Qt.SizeVerCursor : Qt.ArrowCursor
+        cursorShape: (editor.enabled && (editor.hoveredStep >= 1 || editor.activeStep >= 1)) ? Qt.SizeVerCursor : Qt.ArrowCursor
 
         property var dragBaseSteps: []
 

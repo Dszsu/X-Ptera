@@ -19,6 +19,24 @@ Controls.ScrollView {
     property var draftFanCurve: []
     property bool fanDirty: false
 
+    readonly property bool tuningEnabled: Backend.mode === "Custom"
+
+    function modeDisplayName(m) {
+        if (m === "Quiet") return "静音模式"
+        if (m === "Balanced") return "均衡模式"
+        if (m === "Performance") return "狂暴模式"
+        if (m === "QuietBattery") return "离电静音"
+        if (m === "BalancedBattery") return "离电均衡"
+        return "非自定义模式"
+    }
+
+    onTuningEnabledChanged: {
+        if (!tuningEnabled) {
+            powerDirty = false
+            fanDirty = false
+        }
+    }
+
     // Dynamically adapt slider bounds to whatever CPU SKU EC reports (never clip high-TDP SKUs!)
     readonly property int splMax: Math.min(200, Math.max(120, Math.ceil((Backend.spl + 10) / 10) * 10))
     readonly property int spptMax: Math.min(200, Math.max(140, Math.ceil((Backend.sppt + 10) / 10) * 10))
@@ -154,8 +172,8 @@ Controls.ScrollView {
                 Text {
                     Layout.fillWidth: true
                     text: Backend.acOnline
-                        ? "当前未处于自定义模式。功耗墙、TjMax 温度墙和自定义风扇曲线需切换至「自定义模式」后生效。"
-                        : "当前为电池供电，硬件仅允许静音 / 均衡模式；接通电源后可启用自定义调校。"
+                        ? ("当前处于「" + page.modeDisplayName(Backend.mode) + "」，性能调校已禁用；请切换至「自定义模式」后调整功耗墙、TjMax 与风扇曲线。")
+                        : "当前为电池供电，硬件仅允许静音 / 均衡模式，性能调校已禁用；接通电源后可启用自定义调校。"
                     color: Theme.color.onTertiaryContainerColor
                     font.pixelSize: 12
                     wrapMode: Text.WordWrap
@@ -176,6 +194,9 @@ Controls.ScrollView {
             type: "elevated"
             radius: 22
             padding: 16
+            enabled: page.tuningEnabled
+            opacity: page.tuningEnabled ? 1.0 : 0.45
+            Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
             Layout.fillWidth: true
             Layout.leftMargin: 24
             Layout.rightMargin: 24
@@ -405,6 +426,9 @@ Controls.ScrollView {
             type: "elevated"
             radius: 22
             padding: 16
+            enabled: page.tuningEnabled
+            opacity: page.tuningEnabled ? 1.0 : 0.45
+            Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
             Layout.fillWidth: true
             Layout.leftMargin: 24
             Layout.rightMargin: 24
@@ -452,7 +476,7 @@ Controls.ScrollView {
 
                 // Hint 2: Malformed EC fan curve notice (e.g., official ControlCenter concurrent write race)
                 Rectangle {
-                    readonly property bool anomalyVisible: Backend.fanCurveTempsMalformed || Backend.fanCurveSpeedsMalformed
+                    readonly property bool anomalyVisible: page.tuningEnabled && (Backend.fanCurveTempsMalformed || Backend.fanCurveSpeedsMalformed)
                     visible: opacity > 0.01
                     opacity: anomalyVisible ? 1.0 : 0.0
                     clip: true
