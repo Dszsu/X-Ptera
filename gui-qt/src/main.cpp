@@ -1,9 +1,13 @@
 #include <QAbstractNativeEventFilter>
+#include <QDir>
 #include <QFont>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QImage>
 #include <QLibrary>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QLockFile>
 #include <QMetaObject>
 #include <QPainter>
 #include <QPixmap>
@@ -90,6 +94,43 @@ public:
 
 namespace {
 
+void activateMainWindow(QQuickWindow *window)
+{
+    if (!window) {
+        return;
+    }
+    if (window->windowStates() & Qt::WindowMinimized) {
+        window->setWindowStates(window->windowStates() & ~Qt::WindowMinimized);
+    }
+    window->show();
+    window->raise();
+    window->requestActivate();
+#ifdef Q_OS_WINDOWS
+    if (auto hwnd = reinterpret_cast<HWND>(window->winId())) {
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+    }
+#endif
+}
+
+QString singleInstanceKey()
+{
+    QString user = qEnvironmentVariable("USERNAME");
+    if (user.isEmpty()) {
+        user = qEnvironmentVariable("USER");
+    }
+    QString clean;
+    for (QChar ch : user) {
+        if (ch.isLetterOrNumber() || ch == '_' || ch == '-') {
+            clean.append(ch);
+        }
+    }
+    if (clean.isEmpty()) {
+        clean = QStringLiteral("default");
+    }
+    return QStringLiteral("yl16x_control_center_") + clean;
+}
+
 using TrayCallback = void (*)(int32_t action, void *userData);
 using FnTrayCreate = void *(*)(const uint8_t *rgba, uint32_t w, uint32_t h, TrayCallback cb, void *userData);
 using FnTrayDestroy = void (*)(void *handle);
@@ -118,24 +159,12 @@ struct NativeTrayBridge {
                         if (self->window->isVisible() && !minimized) {
                             self->window->hide();
                         } else {
-                            if (minimized) {
-                                self->window->setWindowStates(self->window->windowStates() & ~Qt::WindowMinimized);
-                            }
-                            self->window->show();
-                            self->window->raise();
-                            self->window->requestActivate();
+                            activateMainWindow(self->window);
                         }
                     }
                     break;
                 case 1: // show
-                    if (self->window) {
-                        if (self->window->windowStates() & Qt::WindowMinimized) {
-                            self->window->setWindowStates(self->window->windowStates() & ~Qt::WindowMinimized);
-                        }
-                        self->window->show();
-                        self->window->raise();
-                        self->window->requestActivate();
-                    }
+                    activateMainWindow(self->window);
                     break;
                 case 2:
                     if (self->backend) self->backend->setPerformanceMode(QStringLiteral("quiet"));
@@ -308,6 +337,38 @@ int main(int argc, char *argv[])
 
     QQuickStyle::setStyle("Basic");
 
+    // Cross-platform single-instance guard (QLockFile + QLocalServer/QLocalSocket).
+    // Skipped in --screenshot verification mode so automated captures don't collide with a live session.
+    const QString instanceKey = singleInstanceKey();
+    std::unique_ptr<QLockFile> instanceLock;
+    std::unique_ptr<QLocalServer> instanceServer;
+    if (screenshotPath.isEmpty()) {
+        instanceLock = std::make_unique<QLockFile>(QDir::tempPath() + "/" + instanceKey + ".lock");
+        instanceLock->setStaleLockTime(0);
+        if (!instanceLock->tryLock(50)) {
+#ifdef Q_OS_WINDOWS
+            AllowSetForegroundWindow(ASFW_ANY);
+#endif
+            for (int attempt = 0; attempt < 5; ++attempt) {
+                QLocalSocket sock;
+                sock.connectToServer(instanceKey, QIODevice::WriteOnly);
+                if (sock.waitForConnected(200)) {
+                    sock.write("SHOW\n");
+                    sock.flush();
+                    sock.waitForBytesWritten(300);
+                    sock.disconnectFromServer();
+                    break;
+                }
+                QThread::msleep(100);
+            }
+            return 0;
+        }
+        instanceServer = std::make_unique<QLocalServer>();
+        instanceServer->setSocketOptions(QLocalServer::UserAccessOption);
+        QLocalServer::removeServer(instanceKey);
+        instanceServer->listen(instanceKey);
+    }
+
     BackendBridge backend;
     QQmlApplicationEngine engine;
     MemoryManager memoryManager(&engine);
@@ -339,6 +400,18 @@ int main(int argc, char *argv[])
         window->setPersistentGraphics(false);
         window->setPersistentSceneGraph(false);
     }
+    if (instanceServer && window) {
+        QObject::connect(instanceServer.get(), &QLocalServer::newConnection, &app, [&instanceServer, window]() {
+            while (QLocalSocket *client = instanceServer->nextPendingConnection()) {
+                QObject::connect(client, &QLocalSocket::readyRead, client, [client, window]() {
+                    client->readAll();
+                    activateMainWindow(window);
+                    client->disconnectFromServer();
+                });
+                QObject::connect(client, &QLocalSocket::disconnected, client, &QObject::deleteLater);
+            }
+        });
+    }
     auto *osdWindow = rootObject->findChild<QQuickWindow *>("modeOsdWindow");
     if (osdWindow) {
         osdWindow->setPersistentGraphics(false);
@@ -356,7 +429,10 @@ int main(int argc, char *argv[])
             tray.reset();
         }
     }
-    QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [&tray]() {
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [&tray, &instanceServer]() {
+        if (instanceServer) {
+            instanceServer->close();
+        }
         tray.reset();
     });
 

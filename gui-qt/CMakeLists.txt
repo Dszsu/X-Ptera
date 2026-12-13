@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Network Quick QuickControls2)
 qt_standard_project_setup(REQUIRES 6.8)
 
 # Vendor Google material-color-utilities + md3.Core static QML module
@@ -57,6 +57,7 @@ qt_add_qml_module(YiLong16XGui
 
 if(MSVC)
     target_link_libraries(YiLong16XGui PRIVATE
+        Qt6::Network
         Qt6::Quick
         Qt6::QuickControls2
         md3Core
@@ -67,6 +68,7 @@ if(MSVC)
     )
 elseif(MINGW OR (UNIX AND NOT APPLE))
     target_link_libraries(YiLong16XGui PRIVATE
+        Qt6::Network
         Qt6::Quick
         Qt6::QuickControls2
         -Wl,--whole-archive
@@ -75,6 +77,7 @@ elseif(MINGW OR (UNIX AND NOT APPLE))
     )
 elseif(APPLE)
     target_link_libraries(YiLong16XGui PRIVATE
+        Qt6::Network
         Qt6::Quick
         Qt6::QuickControls2
         md3Core
@@ -82,6 +85,7 @@ elseif(APPLE)
     target_link_options(YiLong16XGui PRIVATE "LINKER:SHELL:-force_load $<TARGET_FILE:md3Core>")
 else()
     target_link_libraries(YiLong16XGui PRIVATE
+        Qt6::Network
         Qt6::Quick
         Qt6::QuickControls2
         md3Core
