@@ -216,7 +216,23 @@ impl Backend for LinuxBackend {
     fn set_performance_mode(&self, mode: PerformanceMode) -> CoreResult<()> {
         let ac_online = sysfs::read_linux_power_state().ac_online;
         let safe_mode = mode.safe_request(ac_online);
-        sysfs::write_attr(&self.wmi_dir, "performance_mode", &safe_mode.code().to_string())
+        sysfs::write_attr(&self.wmi_dir, "performance_mode", &safe_mode.code().to_string())?;
+
+        // Keep desktop power-profiles-daemon & amd-pmf synchronized on preset modes (best-effort)
+        let ppd_profile = match safe_mode {
+            PerformanceMode::Quiet | PerformanceMode::QuietBattery => Some("power-saver"),
+            PerformanceMode::Balanced | PerformanceMode::BalancedBattery => Some("balanced"),
+            PerformanceMode::Performance => Some("performance"),
+            PerformanceMode::Custom => None,
+        };
+        if let Some(profile) = ppd_profile {
+            let _ = std::process::Command::new("powerprofilesctl")
+                .args(["set", profile])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        Ok(())
     }
 
     fn quick_cool(&self) -> CoreResult<bool> {

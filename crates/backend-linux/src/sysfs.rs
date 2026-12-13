@@ -35,7 +35,7 @@ pub fn find_wmi_sysfs_dir() -> CoreResult<PathBuf> {
     }
 
     Err(CoreError::Hardware(
-        "未检测到 yl16x_wmi 内核驱动 (请先运行 sudo ./linux/install-ubuntu.sh 加载 DKMS 模块)"
+        "未检测到 yl16x_wmi 内核驱动 (请确认已安装 yl16x-wmi-dkms 并执行 sudo modprobe yl16x_wmi)"
             .into(),
     ))
 }
@@ -60,13 +60,14 @@ pub fn write_attr(base: &Path, name: &str, value: &str) -> CoreResult<()> {
 pub fn read_cpu_brand_string() -> Option<String> {
     use std::arch::x86_64::__cpuid;
 
-    let max_ext = __cpuid(0x8000_0000).eax;
+    // SAFETY: x86_64 always supports the CPUID instruction.
+    let max_ext = unsafe { __cpuid(0x8000_0000) }.eax;
     if max_ext < 0x8000_0004 {
         return None;
     }
     let mut bytes = [0u8; 48];
     for (i, leaf) in [0x8000_0002u32, 0x8000_0003, 0x8000_0004].iter().enumerate() {
-        let res = __cpuid(*leaf);
+        let res = unsafe { __cpuid(*leaf) };
         let base = i * 16;
         bytes[base..base + 4].copy_from_slice(&res.eax.to_le_bytes());
         bytes[base + 4..base + 8].copy_from_slice(&res.ebx.to_le_bytes());

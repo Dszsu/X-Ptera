@@ -3,7 +3,7 @@
 > [!WARNING]
 > **项目仍在积极开发中（Work in Progress）**：当前尚未发布正式 Release 版本，界面、功能与打包方式仍在持续迭代完善中。
 > - **Windows**：核心功能与 Qt 6 界面已完成真机实测，`.msi` 打包配置待进一步完善。
-> - **Linux**：内核 DKMS 驱动、Rust 后端与 `.deb` 打包配置已完成代码编写，仍待实机完整测试与微调。
+> - **Linux**：Ubuntu 26.04（Linux 7.0）已完成 DKMS 内核驱动、Rust 后端、Qt 6 界面、非 root `udev` 权限及 `.deb` 打包安装全流程真机实测验证。
 
 面向 **机械革命 · 翼龙 16X** 系列笔记本的开源跨平台硬件控制中心，支持 **Windows** 与 **Linux**。
 
@@ -56,7 +56,7 @@ dpkg-buildpackage -us -uc -b
 sudo apt install ../yl16x-wmi-dkms_*.deb ../yilong16x-control-center_*.deb
 ```
 
-> 若系统开启了 Secure Boot，DKMS 安装内核模块后会提示完成 MOK 密钥导入并重启一次即可生效。
+> 若系统开启了 Secure Boot，DKMS 安装内核模块后会提示完成 MOK 密钥导入并重启一次即可生效；未开启 Secure Boot 时首次安装后可执行 `sudo modprobe yl16x_wmi` 或重启一次即可立即启用（后续开机自动加载）。
 
 安装完成后即可从应用菜单启动 **翼龙 16X 控制中心**，或在终端直接运行 `YiLong16XGui` / `yl16x`。
 
@@ -87,7 +87,7 @@ yl16x status                        # 查看完整硬件状态
 yl16x telemetry                     # 查看温度、风扇、独显实时遥测
 yl16x set-mode performance          # 切换性能模式 (quiet/balanced/performance/custom)
 yl16x set-quick-cool on             # 开启/关闭一键强冷
-yl16x set-battery-health long-life  # 切换电池养护模式 (standard/balanced/long-life)
+yl16x set-battery long-life         # 切换电池养护模式 (standard/balanced/long-life)
 yl16x set-gpu-mode discrete         # 切换显卡 MUX 模式 (hybrid/discrete/integrated，重启生效)
 ```
 

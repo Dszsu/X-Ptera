@@ -31,7 +31,7 @@
 #include <linux/version.h>
 #include <linux/wmi.h>
 
-#define YL16X_WMI_METHOD_GUID       "3161c7c3-489f-4074-82ae-538101cce1c2"
+#define YL16X_WMI_METHOD_GUID       "3161C7C3-489F-4074-82AE-538101CCE1C2"
 #define YL16X_WMI_MODE_EVENT_GUID   "ADA7EACB-96E1-4D5D-8A87-A055572ECC04"
 #define YL16X_WMI_CAMERA_EVENT_GUID "ADA7EACB-96E1-4D5D-8A87-A055572ECC05"
 #define YL16X_WMI_MIC_EVENT_GUID    "ADA7EACB-96E1-4D5D-8A87-A055572ECC06"
@@ -494,7 +494,7 @@ static int yl16x_write_fan_curve_locked(struct yl16x_wmi_data *data,
 
 static int yl16x_profile_probe(void *drvdata, unsigned long *choices)
 {
-	set_bit(PLATFORM_PROFILE_QUIET, choices);
+	set_bit(PLATFORM_PROFILE_LOW_POWER, choices);
 	set_bit(PLATFORM_PROFILE_BALANCED, choices);
 	set_bit(PLATFORM_PROFILE_PERFORMANCE, choices);
 	set_bit(PLATFORM_PROFILE_CUSTOM, choices);
@@ -516,7 +516,7 @@ static int yl16x_profile_get(struct device *dev, enum platform_profile_option *p
 	switch (code) {
 	case 0:
 	case 4:
-		*profile = PLATFORM_PROFILE_QUIET;
+		*profile = PLATFORM_PROFILE_LOW_POWER;
 		break;
 	case 1:
 	case 5:

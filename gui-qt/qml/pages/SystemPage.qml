@@ -516,7 +516,7 @@ Controls.ScrollView {
                             delegate: Text {
                                 text: modelData
                                 color: modelData.indexOf("[ERROR]") >= 0 ? Theme.color.error : Theme.color.onSurfaceVariantColor
-                                font.family: "Consolas"
+                                font.family: Qt.platform.os === "windows" ? "Consolas" : "monospace"
                                 font.pixelSize: 11
                                 wrapMode: Text.WrapAnywhere
                                 width: ListView.view.width

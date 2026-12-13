@@ -81,7 +81,7 @@ pub fn open_hidraw() -> CoreResult<File> {
         .open(&dev_path)
         .map_err(|err| {
             CoreError::Hardware(format!(
-                "failed to open {} ({err}); ensure udev rule 99-yl16x.rules is installed",
+                "failed to open {} ({err}); ensure udev rule 70-yl16x.rules (or yl16x-wmi-dkms) is installed",
                 dev_path.display()
             ))
         })
