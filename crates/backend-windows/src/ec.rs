@@ -126,6 +126,7 @@ pub struct WindowsBackend {
 impl WindowsBackend {
     pub fn open() -> CoreResult<Self> {
         let method = AcpiMethod::open().map_err(|error| CoreError::Hardware(error.to_string()))?;
+        let _ = Self::do_method_locked(&method, DoMethodCommand::EnableModeEvent);
         Ok(Self {
             inner: Mutex::new(method),
             nvml: NvmlSession::new(),

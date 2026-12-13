@@ -10,6 +10,8 @@
 #include <QLibrary>
 #include <QMetaObject>
 #include <QProcess>
+#include <QSettings>
+#include <QTimer>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -62,11 +64,29 @@ static QString modeNameFromCode(uint8_t code)
     }
 }
 
+static QString modeFamily(const QString &mode)
+{
+    if (mode == QLatin1String("Quiet") || mode == QLatin1String("QuietBattery")) {
+        return QStringLiteral("quiet");
+    }
+    if (mode == QLatin1String("Balanced") || mode == QLatin1String("BalancedBattery")) {
+        return QStringLiteral("balanced");
+    }
+    if (mode == QLatin1String("Performance")) {
+        return QStringLiteral("performance");
+    }
+    if (mode == QLatin1String("Custom")) {
+        return QStringLiteral("custom");
+    }
+    return mode.toLower();
+}
+
 using FnFreeString = void (*)(char *);
 using FnOpen = void *(*)(char **);
 using FnClose = void (*)(void *);
 using FnJsonQuery = int (*)(void *, char **, char **);
 using FnTelemetryRaw = int (*)(void *, bool, Yl16xTelemetryRaw *, char **);
+using FnPollModeFast = int (*)(void *, uint8_t *, uint8_t *);
 using FnSetStr = int (*)(void *, const char *, char **);
 using FnSetBool = int (*)(void *, bool, char **);
 using FnSetPower = int (*)(void *, uint8_t, uint8_t, uint8_t, uint8_t, bool, char **);
@@ -75,10 +95,18 @@ using FnReset = int (*)(void *, char **);
 using FnSetU16 = int (*)(void *, uint16_t, char **);
 using FnSetFanCurve = int (*)(void *, const uint8_t *, size_t, char **);
 using FnSetEcSleep = int (*)(void *, bool, uint8_t, char **);
+using FnModeEventCb = void (*)(uint32_t, void *);
+using FnModeWatcherStart = void *(*)(FnModeEventCb, void *);
+using FnModeWatcherStop = void (*)(void *);
+using FnNumLockCb = void (*)(bool, void *);
+using FnNumLockWatcherStart = void *(*)(FnNumLockCb, void *);
+using FnNumLockWatcherStop = void (*)(void *);
 
 struct FfiApi {
     QLibrary lib;
     void *handle = nullptr;
+    void *mode_watcher = nullptr;
+    void *numlock_watcher = nullptr;
 
     FnFreeString free_string = nullptr;
     FnOpen open = nullptr;
@@ -86,6 +114,7 @@ struct FfiApi {
     FnJsonQuery status_json = nullptr;
     FnJsonQuery telemetry_json = nullptr;
     FnTelemetryRaw telemetry_raw = nullptr;
+    FnPollModeFast poll_mode_fast = nullptr;
     FnSetStr set_mode = nullptr;
     FnSetBool set_quick_cool = nullptr;
     FnSetPower set_power_limits = nullptr;
@@ -101,6 +130,10 @@ struct FfiApi {
     FnSetStr set_fan_sensitivity = nullptr;
     FnSetEcSleep set_ec_sleep = nullptr;
     FnSetStr set_gpu_mode = nullptr;
+    FnModeWatcherStart mode_watcher_start = nullptr;
+    FnModeWatcherStop mode_watcher_stop = nullptr;
+    FnNumLockWatcherStart numlock_watcher_start = nullptr;
+    FnNumLockWatcherStop numlock_watcher_stop = nullptr;
 
     QString takeString(char *ptr) const {
         if (!ptr) return {};
@@ -154,6 +187,7 @@ struct FfiApi {
             status_json = reinterpret_cast<FnJsonQuery>(lib.resolve("yl16x_status_json"));
             telemetry_json = reinterpret_cast<FnJsonQuery>(lib.resolve("yl16x_telemetry_json"));
             telemetry_raw = reinterpret_cast<FnTelemetryRaw>(lib.resolve("yl16x_telemetry_raw"));
+            poll_mode_fast = reinterpret_cast<FnPollModeFast>(lib.resolve("yl16x_poll_mode_fast"));
             set_mode = reinterpret_cast<FnSetStr>(lib.resolve("yl16x_set_mode"));
             set_quick_cool = reinterpret_cast<FnSetBool>(lib.resolve("yl16x_set_quick_cool"));
             set_power_limits = reinterpret_cast<FnSetPower>(lib.resolve("yl16x_set_power_limits"));
@@ -169,6 +203,10 @@ struct FfiApi {
             set_fan_sensitivity = reinterpret_cast<FnSetStr>(lib.resolve("yl16x_set_fan_sensitivity"));
             set_ec_sleep = reinterpret_cast<FnSetEcSleep>(lib.resolve("yl16x_set_ec_sleep"));
             set_gpu_mode = reinterpret_cast<FnSetStr>(lib.resolve("yl16x_set_gpu_mode"));
+            mode_watcher_start = reinterpret_cast<FnModeWatcherStart>(lib.resolve("yl16x_mode_watcher_start"));
+            mode_watcher_stop = reinterpret_cast<FnModeWatcherStop>(lib.resolve("yl16x_mode_watcher_stop"));
+            numlock_watcher_start = reinterpret_cast<FnNumLockWatcherStart>(lib.resolve("yl16x_numlock_watcher_start"));
+            numlock_watcher_stop = reinterpret_cast<FnNumLockWatcherStop>(lib.resolve("yl16x_numlock_watcher_stop"));
 
             if (!open || !close || !free_string || !status_json || !telemetry_json) {
                 errOut = "yl16x_ffi 导出符号不完整";
@@ -186,7 +224,23 @@ struct FfiApi {
         return true;
     }
 
+    void stopModeWatcher() {
+        if (mode_watcher && mode_watcher_stop) {
+            mode_watcher_stop(mode_watcher);
+            mode_watcher = nullptr;
+        }
+    }
+
+    void stopNumLockWatcher() {
+        if (numlock_watcher && numlock_watcher_stop) {
+            numlock_watcher_stop(numlock_watcher);
+            numlock_watcher = nullptr;
+        }
+    }
+
     ~FfiApi() {
+        stopNumLockWatcher();
+        stopModeWatcher();
         if (handle && close) {
             close(handle);
             handle = nullptr;
@@ -334,6 +388,100 @@ public:
     FfiApi api;
     QElapsedTimer officialCheckTimer;
     bool lastOfficialRunning = false;
+    BackendBridge *bridge = nullptr;
+    std::atomic<int> inflightWrites{0};
+    std::atomic<bool> osdEnabled{true};
+    QTimer *modePollTimer = nullptr;
+    uint8_t lastPolledMode = 0xFF;
+    uint8_t lastPolledQuick = 0xFF;
+
+    static void onWmiModeEvent(uint32_t pmode, void *userData) {
+        auto *self = static_cast<FfiWorker *>(userData);
+        if (!self || !self->bridge || !self->osdEnabled.load()) {
+            return;
+        }
+        QMetaObject::invokeMethod(
+            self->bridge,
+            [b = self->bridge, pmode]() { b->handleHardwareModeEvent(pmode); },
+            Qt::QueuedConnection);
+    }
+
+    static void onNumLockEvent(bool enabled, void *userData) {
+        auto *self = static_cast<FfiWorker *>(userData);
+        if (!self || !self->bridge || !self->osdEnabled.load()) {
+            return;
+        }
+        QMetaObject::invokeMethod(
+            self->bridge,
+            [b = self->bridge, enabled]() { b->handleNumLockEvent(enabled); },
+            Qt::QueuedConnection);
+    }
+
+    void syncOsdWatchers() {
+        if (!bridge || !osdEnabled.load()) {
+            if (modePollTimer) {
+                modePollTimer->stop();
+            }
+            lastPolledMode = 0xFF;
+            lastPolledQuick = 0xFF;
+            api.stopModeWatcher();
+            api.stopNumLockWatcher();
+            return;
+        }
+        if (!api.mode_watcher && api.mode_watcher_start) {
+            api.mode_watcher = api.mode_watcher_start(&FfiWorker::onWmiModeEvent, this);
+        }
+        if (!api.numlock_watcher && api.numlock_watcher_start) {
+            api.numlock_watcher = api.numlock_watcher_start(&FfiWorker::onNumLockEvent, this);
+        }
+        if (api.poll_mode_fast) {
+            if (!modePollTimer) {
+                modePollTimer = new QTimer(this);
+                modePollTimer->setInterval(1000);
+                connect(modePollTimer, &QTimer::timeout, this, [this]() {
+                    if (!bridge || !osdEnabled.load() || !api.handle || !api.poll_mode_fast || inflightWrites.load() > 0) {
+                        return;
+                    }
+                    uint8_t modeCode = 0xFF;
+                    uint8_t quick = 0;
+                    if (api.poll_mode_fast(api.handle, &modeCode, &quick) != 0) {
+                        return;
+                    }
+                    if (lastPolledMode == 0xFF) {
+                        lastPolledMode = modeCode;
+                        lastPolledQuick = quick;
+                        return;
+                    }
+                    if (modeCode == lastPolledMode && quick == lastPolledQuick) {
+                        return;
+                    }
+                    lastPolledMode = modeCode;
+                    lastPolledQuick = quick;
+                    QMetaObject::invokeMethod(
+                        bridge,
+                        [b = bridge, modeCode, q = (quick != 0)]() {
+                            b->handleExternalModeChange(modeCode, q);
+                        },
+                        Qt::QueuedConnection);
+                });
+            }
+            if (!modePollTimer->isActive()) {
+                lastPolledMode = 0xFF;
+                lastPolledQuick = 0xFF;
+                modePollTimer->start();
+            }
+        }
+    }
+
+    void stopAllWatchers() {
+        bridge = nullptr;
+        osdEnabled.store(false);
+        if (modePollTimer) {
+            modePollTimer->stop();
+        }
+        api.stopNumLockWatcher();
+        api.stopModeWatcher();
+    }
 
     bool checkOfficialRunning(bool force) {
         if (force || !officialCheckTimer.isValid() || officialCheckTimer.elapsed() >= 30000) {
@@ -347,7 +495,12 @@ public:
 BackendBridge::BackendBridge(QObject *parent)
     : QObject(parent)
 {
+    QSettings settings;
+    m_osdEnabled = settings.value(QStringLiteral("osd/enabled"), true).toBool();
+
     m_worker = new FfiWorker();
+    m_worker->bridge = this;
+    m_worker->osdEnabled.store(m_osdEnabled);
     m_worker->moveToThread(&m_workerThread);
     connect(&m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
     m_workerThread.start();
@@ -355,13 +508,149 @@ BackendBridge::BackendBridge(QObject *parent)
 
 BackendBridge::~BackendBridge()
 {
+    if (m_workerThread.isRunning() && m_worker) {
+        QMetaObject::invokeMethod(
+            m_worker,
+            [w = m_worker]() { w->stopAllWatchers(); },
+            Qt::BlockingQueuedConnection);
+    }
     m_workerThread.quit();
     m_workerThread.wait(3000);
+}
+
+void BackendBridge::setOsdEnabled(bool enabled)
+{
+    if (m_osdEnabled == enabled) {
+        return;
+    }
+    m_osdEnabled = enabled;
+    QSettings settings;
+    settings.setValue(QStringLiteral("osd/enabled"), enabled);
+    emit osdEnabledChanged();
+
+    if (m_worker) {
+        m_worker->osdEnabled.store(enabled);
+        QMetaObject::invokeMethod(
+            m_worker,
+            [w = m_worker]() {
+                if (w->osdEnabled.load()) {
+                    QString err;
+                    w->api.ensureOpen(err);
+                }
+                w->syncOsdWatchers();
+            },
+            Qt::QueuedConnection);
+    }
+    appendLog(enabled ? QStringLiteral("[OK] osd-overlay on") : QStringLiteral("[OK] osd-overlay off"));
+}
+
+void BackendBridge::emitModeOsd(const QString &kind, const QString &mode, bool quickCool)
+{
+    if (!m_osdEnabled) {
+        return;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const QString key = kind + "|" + modeFamily(mode) + "|" + (quickCool ? "1" : "0");
+    if (key == m_lastOsdKey && (now - m_lastOsdMs) < 700) {
+        return;
+    }
+    m_lastOsdKey = key;
+    m_lastOsdMs = now;
+    emit modeOsdRequested(kind, mode, quickCool);
+}
+
+void BackendBridge::handleNumLockEvent(bool enabled)
+{
+    if (!m_osdEnabled) {
+        return;
+    }
+    emit modeOsdRequested(QStringLiteral("numLock"), QString(), enabled);
+}
+
+void BackendBridge::handleExternalModeChange(uint8_t modeCode, bool quickCool)
+{
+    if (!m_ready || m_inflightWrites > 0) {
+        return;
+    }
+    const QString prevMode = m_mode;
+    const bool prevQuick = m_quickCool;
+    const QString nextMode = modeNameFromCode(modeCode);
+    if (nextMode.isEmpty()) {
+        return;
+    }
+    if (nextMode == prevMode && quickCool == prevQuick) {
+        return;
+    }
+    m_mode = nextMode;
+    m_quickCool = quickCool;
+    emit modeStateChanged();
+
+    if (modeFamily(m_mode) != modeFamily(prevMode)) {
+        emitModeOsd(QStringLiteral("mode"), m_mode, m_quickCool);
+        refresh();
+    } else if (m_quickCool != prevQuick) {
+        emitModeOsd(QStringLiteral("quickCool"), m_mode, m_quickCool);
+    }
+}
+
+void BackendBridge::handleHardwareModeEvent(uint32_t /*pmode*/)
+{
+    if (m_inflightWrites > 0) {
+        return;
+    }
+    // Authoritatively read EC mode & quick-cool state right after BIOS Acpi_ModeEvent fires
+    QMetaObject::invokeMethod(
+        m_worker,
+        [this]() {
+            QString err;
+            uint8_t modeCode = 0xFF;
+            uint8_t quick = 0;
+            bool ok = false;
+            if (m_worker->api.ensureOpen(err) && m_worker->api.poll_mode_fast) {
+                if (m_worker->api.poll_mode_fast(m_worker->api.handle, &modeCode, &quick) == 0) {
+                    m_worker->lastPolledMode = modeCode;
+                    m_worker->lastPolledQuick = quick;
+                    ok = true;
+                }
+            }
+            if (!ok) {
+                return;
+            }
+            QMetaObject::invokeMethod(
+                this,
+                [this, modeCode, q = (quick != 0)]() {
+                    if (m_inflightWrites > 0) {
+                        return;
+                    }
+                    const QString prevMode = m_mode;
+                    const bool prevQuick = m_quickCool;
+                    const QString nextMode = modeNameFromCode(modeCode);
+                    if (!nextMode.isEmpty()) {
+                        m_mode = nextMode;
+                    }
+                    m_quickCool = q;
+                    emit modeStateChanged();
+
+                    if (m_quickCool != prevQuick && modeFamily(m_mode) == modeFamily(prevMode)) {
+                        emitModeOsd(QStringLiteral("quickCool"), m_mode, m_quickCool);
+                    } else if (!m_mode.isEmpty()) {
+                        emitModeOsd(QStringLiteral("mode"), m_mode, m_quickCool);
+                    }
+                    if (!prevMode.isEmpty() && m_mode != prevMode) {
+                        refresh();
+                    }
+                },
+                Qt::QueuedConnection);
+        },
+        Qt::QueuedConnection);
 }
 
 void BackendBridge::setBusyCount(int delta)
 {
     m_inflightWrites = std::max(0, m_inflightWrites + delta);
+    if (m_worker) {
+        m_worker->inflightWrites.store(m_inflightWrites);
+    }
     const bool nextBusy = m_inflightWrites > 0;
     if (nextBusy != m_busy) {
         m_busy = nextBusy;
@@ -377,6 +666,7 @@ void BackendBridge::refresh()
         QByteArray json;
         bool ok = false;
         if (m_worker->api.ensureOpen(err)) {
+            m_worker->syncOsdWatchers();
             char *out = nullptr;
             char *cerr = nullptr;
             if (m_worker->api.status_json(m_worker->api.handle, &out, &cerr) == 0) {
@@ -440,6 +730,7 @@ void BackendBridge::refreshTelemetry(bool includeGpuDetail)
             if (ok && m_inflightWrites == 0) {
                 if (usedRaw) {
                     const QString prevMode = m_mode;
+                    const bool prevQuickCool = m_quickCool;
                     const QString nextMode = modeNameFromCode(raw.performance_mode_code);
                     const bool nextQuickCool = raw.quick_cool != 0;
                     const bool modeChanged = (!nextMode.isEmpty() && nextMode != m_mode) || (nextQuickCool != m_quickCool);
@@ -490,8 +781,15 @@ void BackendBridge::refreshTelemetry(bool includeGpuDetail)
                     if (gpuIdChanged) emit gpuIdentityChanged();
                     emit telemetryChanged();
 
-                    if (!prevMode.isEmpty() && m_mode != prevMode) {
-                        refresh();
+                    if (m_ready && !prevMode.isEmpty()) {
+                        if (modeFamily(m_mode) != modeFamily(prevMode)) {
+                            emitModeOsd(QStringLiteral("mode"), m_mode, m_quickCool);
+                            refresh();
+                        } else if (m_quickCool != prevQuickCool) {
+                            emitModeOsd(QStringLiteral("quickCool"), m_mode, m_quickCool);
+                        } else if (m_mode != prevMode) {
+                            refresh();
+                        }
                     }
                 } else {
                     parseTelemetry(json);
@@ -585,6 +883,7 @@ void BackendBridge::setPerformanceMode(const QString &mode)
         m_mode = "Custom";
     }
     emit modeStateChanged();
+    emitModeOsd(QStringLiteral("mode"), m_mode, m_quickCool);
 
     const QByteArray modeUtf8 = mode.toUtf8();
     dispatchOptimisticWrite(
@@ -633,6 +932,7 @@ void BackendBridge::setQuickCool(bool enabled)
     const bool prev = m_quickCool;
     m_quickCool = enabled;
     emit modeStateChanged();
+    emitModeOsd(QStringLiteral("quickCool"), m_mode, m_quickCool);
 
     dispatchOptimisticWrite(
         enabled ? "quick-cool on" : "quick-cool off",

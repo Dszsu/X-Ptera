@@ -14,7 +14,9 @@ serde_json = "1"
 yl16x-core = { path = "../core" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+tray-icon = { version = "0.21", default-features = false }
 yl16x-backend-windows = { path = "../backend-windows" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", features = ["blocking"] }
 yl16x-backend-linux = { path = "../backend-linux" }

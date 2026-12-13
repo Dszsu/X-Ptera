@@ -1,0 +1,32 @@
+#include <winver.h>
+#pragma code_page(65001)
+
+101 ICON DISCARDABLE "yl16x.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 0,2,0,0
+ PRODUCTVERSION 0,2,0,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404b0"
+        BEGIN
+            VALUE "CompanyName", "YiLong 16X Open Source"
+            VALUE "FileDescription", "翼龙 16X 控制中心"
+            VALUE "FileVersion", "0.2.0.0"
+            VALUE "InternalName", "YiLong16XGui"
+            VALUE "OriginalFilename", "YiLong16XGui.exe"
+            VALUE "ProductName", "YiLong 16X Control Center"
+            VALUE "ProductVersion", "0.2.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END

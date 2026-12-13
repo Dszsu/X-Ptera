@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Widgets)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2)
 qt_standard_project_setup(REQUIRES 6.8)
 
 # Vendor Google material-color-utilities + md3.Core static QML module
@@ -31,10 +31,18 @@ set(APP_PAGE_FILES
     qml/pages/SystemPage.qml
 )
 
+set(APP_PLATFORM_SOURCES)
+if(WIN32)
+    list(APPEND APP_PLATFORM_SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/../packaging/windows/yl16x.rc"
+    )
+endif()
+
 qt_add_executable(YiLong16XGui WIN32 MACOSX_BUNDLE
     src/main.cpp
     src/backendbridge.h
     src/backendbridge.cpp
+    ${APP_PLATFORM_SOURCES}
 )
 
 qt_add_qml_module(YiLong16XGui
@@ -42,6 +50,7 @@ qt_add_qml_module(YiLong16XGui
     VERSION 1.0
     QML_FILES
         qml/Main.qml
+        qml/ModeOsdWindow.qml
         ${APP_WIDGET_FILES}
         ${APP_PAGE_FILES}
 )
@@ -50,7 +59,6 @@ if(MSVC)
     target_link_libraries(YiLong16XGui PRIVATE
         Qt6::Quick
         Qt6::QuickControls2
-        Qt6::Widgets
         md3Core
     )
     target_link_options(YiLong16XGui PRIVATE
@@ -61,7 +69,6 @@ elseif(MINGW OR (UNIX AND NOT APPLE))
     target_link_libraries(YiLong16XGui PRIVATE
         Qt6::Quick
         Qt6::QuickControls2
-        Qt6::Widgets
         -Wl,--whole-archive
         md3Core
         -Wl,--no-whole-archive
@@ -70,7 +77,6 @@ elseif(APPLE)
     target_link_libraries(YiLong16XGui PRIVATE
         Qt6::Quick
         Qt6::QuickControls2
-        Qt6::Widgets
         md3Core
     )
     target_link_options(YiLong16XGui PRIVATE "LINKER:SHELL:-force_load $<TARGET_FILE:md3Core>")
@@ -78,7 +84,6 @@ else()
     target_link_libraries(YiLong16XGui PRIVATE
         Qt6::Quick
         Qt6::QuickControls2
-        Qt6::Widgets
         md3Core
     )
 endif()
@@ -89,11 +94,16 @@ set(YL16X_RUST_RELEASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../target/release" CACHE
 
 if(WIN32)
     set_target_properties(YiLong16XGui PROPERTIES WIN32_EXECUTABLE TRUE)
-    install(TARGETS YiLong16XGui RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    # Flatten Windows install directory: place EXE/DLLs at install root with plugins/ and qml/ below
+    set(QT_DEPLOY_BIN_DIR ".")
+    set(QT_DEPLOY_LIB_DIR ".")
+    set(QT_DEPLOY_PLUGINS_DIR "plugins")
+    set(QT_DEPLOY_QML_DIR "qml")
+    install(TARGETS YiLong16XGui RUNTIME DESTINATION ".")
     install(FILES
         "${YL16X_RUST_RELEASE_DIR}/yl16x_ffi.dll"
         "${YL16X_RUST_RELEASE_DIR}/yl16x.exe"
-        DESTINATION "${CMAKE_INSTALL_BINDIR}"
+        DESTINATION "."
         OPTIONAL
     )
     qt_generate_deploy_qml_app_script(
@@ -103,6 +113,7 @@ if(WIN32)
         NO_COMPILER_RUNTIME
     )
     install(SCRIPT "${deploy_script}")
+    install(SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/../packaging/windows/prune_deploy.cmake")
 elseif(UNIX AND NOT APPLE)
     set_target_properties(YiLong16XGui PROPERTIES
         BUILD_RPATH "$ORIGIN"
@@ -129,6 +140,11 @@ endif()
 qt_import_qml_plugins(YiLong16XGui)
 
 # Standard CPack packaging (Windows MSI via WiX v4/v5: `cpack -G WIX -B dist`)
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/../LICENSE"
+    "${CMAKE_CURRENT_BINARY_DIR}/LICENSE.txt"
+    COPYONLY
+)
 set(CPACK_PACKAGE_NAME "YiLong16X Control Center")
 set(CPACK_PACKAGE_VENDOR "YiLong 16X Open Source")
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
@@ -136,12 +152,33 @@ set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Mechrevo YiLong 16X Hardware Control Cent
 set(CPACK_PACKAGE_INSTALL_DIRECTORY "YiLong16X Control Center")
 set(CPACK_PACKAGE_EXECUTABLES "YiLong16XGui;翼龙 16X 控制中心")
 set(CPACK_CREATE_DESKTOP_LINKS "YiLong16XGui")
-set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/../LICENSE")
+set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_BINARY_DIR}/LICENSE.txt")
 if(WIN32)
+    # Build tiny zero-dependency Win32 MSI Custom Action DLL for modern Explorer folder picker
+    add_library(yl16x_wix_browse SHARED
+        "${CMAKE_CURRENT_SOURCE_DIR}/../packaging/windows/wix_browse_ca.cpp"
+    )
+    target_link_libraries(yl16x_wix_browse PRIVATE msi ole32 shell32 user32 shlwapi)
+    if(MSVC)
+        set_property(TARGET yl16x_wix_browse PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+        target_compile_options(yl16x_wix_browse PRIVATE /utf-8)
+    endif()
+
+    set(YL16X_WIX_BROWSE_DLL "${CMAKE_CURRENT_BINARY_DIR}/yl16x_wix_browse.dll")
+    set(YL16X_WIX_UI_WXS "${CMAKE_CURRENT_BINARY_DIR}/WixUI_ModernInstallDir.wxs")
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/../packaging/windows/WixUI_ModernInstallDir.wxs.in"
+        "${YL16X_WIX_UI_WXS}"
+        @ONLY
+    )
+
     set(CPACK_GENERATOR "WIX")
     set(CPACK_WIX_VERSION 4)
+    set(CPACK_WIX_CULTURES "zh-CN")
     set(CPACK_WIX_UPGRADE_GUID "9F43A7E2-6C5B-4D9A-9E12-7A4F2C81B516")
     set(CPACK_WIX_PRODUCT_ICON "${CMAKE_CURRENT_SOURCE_DIR}/../packaging/windows/yl16x.ico")
     set(CPACK_WIX_PROGRAM_MENU_FOLDER "翼龙 16X 控制中心")
+    set(CPACK_WIX_TEMPLATE "${CMAKE_CURRENT_SOURCE_DIR}/../packaging/windows/WIX.template.in")
+    set(CPACK_WIX_EXTRA_SOURCES "${YL16X_WIX_UI_WXS}")
 endif()
 include(CPack)

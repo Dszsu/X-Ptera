@@ -80,6 +80,7 @@ class BackendBridge : public QObject
     Q_PROPERTY(bool fanCurveTempsMalformed READ fanCurveTempsMalformed NOTIFY settingsChanged)
     Q_PROPERTY(bool fanCurveSpeedsMalformed READ fanCurveSpeedsMalformed NOTIFY settingsChanged)
     Q_PROPERTY(QString fanCurveAnomalyHint READ fanCurveAnomalyHint NOTIFY settingsChanged)
+    Q_PROPERTY(bool osdEnabled READ osdEnabled NOTIFY osdEnabledChanged)
 
 public:
     explicit BackendBridge(QObject *parent = nullptr);
@@ -146,6 +147,7 @@ public:
     bool fanCurveTempsMalformed() const { return m_fanCurveTempsMalformed; }
     bool fanCurveSpeedsMalformed() const { return m_fanCurveSpeedsMalformed; }
     QString fanCurveAnomalyHint() const { return m_fanCurveAnomalyHint; }
+    bool osdEnabled() const { return m_osdEnabled; }
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void refreshTelemetry(bool includeGpuDetail = true);
@@ -169,6 +171,7 @@ public:
     Q_INVOKABLE void setGpuMode(const QString &mode);
     Q_INVOKABLE void restartSystem();
     Q_INVOKABLE void clearLog();
+    Q_INVOKABLE void setOsdEnabled(bool enabled);
 
 signals:
     void telemetryChanged();
@@ -179,10 +182,17 @@ signals:
     void busyChanged();
     void logChanged();
     void diagnosticsChanged();
+    void osdEnabledChanged();
     void toastRequested(const QString &text, bool isError);
+    void modeOsdRequested(const QString &kind, const QString &mode, bool quickCool);
 
 private:
+    friend class FfiWorker;
     void setBusyCount(int delta);
+    void emitModeOsd(const QString &kind, const QString &mode, bool quickCool);
+    void handleHardwareModeEvent(uint32_t pmode);
+    void handleExternalModeChange(uint8_t modeCode, bool quickCool);
+    void handleNumLockEvent(bool enabled);
     void writeFanCurveInternal(const QVariantList &curve, bool repairSpeeds, const QString &successToast);
     void updateOfficialAppRunning(bool running);
     void updateFanCurveAnomalyState(bool logOnDetect);
@@ -202,6 +212,9 @@ private:
     int m_inflightWrites = 0;
     uint64_t m_writeSeq = 0;
     std::atomic<bool> m_telemetryPending{false};
+    qint64 m_lastOsdMs = 0;
+    QString m_lastOsdKey;
+    bool m_osdEnabled = true;
     bool m_busy = false;
     bool m_ready = false;
 

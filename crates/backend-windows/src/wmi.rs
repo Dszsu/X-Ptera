@@ -1,4 +1,7 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
 use windows::core::{w, BSTR, PCWSTR};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Ole::{
@@ -233,6 +236,76 @@ impl AcpiMethod {
             let output = exec_res.ok_or_else(fail)?;
             let value = get_property(&output, w!("OData")).ok_or_else(fail)?;
             variant_u32(&value).ok_or_else(fail)
+        }
+    }
+}
+
+/// Zero-CPU background WMI event listener for `Acpi_ModeEvent`
+/// (fires immediately when the user presses the physical performance-mode key on the laptop).
+pub struct ModeEventWatcher {
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl ModeEventWatcher {
+    pub fn start<F>(callback: F) -> Self
+    where
+        F: Fn(u32) + Send + 'static,
+    {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let join = thread::Builder::new()
+            .name("yl16x-mode-wmi".into())
+            .spawn(move || {
+                init_thread();
+                init_security();
+                let Ok(service) = connect("root\\wmi") else {
+                    return;
+                };
+                let enumerator = unsafe {
+                    service.ExecNotificationQuery(
+                        &BSTR::from("WQL"),
+                        &BSTR::from("SELECT * FROM Acpi_ModeEvent"),
+                        WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                        None,
+                    )
+                };
+                let Ok(enumerator) = enumerator else {
+                    return;
+                };
+                while !stop_flag.load(Ordering::Relaxed) {
+                    let mut objects = [None];
+                    let mut returned = 0u32;
+                    let hr = unsafe { enumerator.Next(200, &mut objects, &mut returned) };
+                    if stop_flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if hr.is_ok() && returned == 1 {
+                        if let Some(obj) = objects[0].take() {
+                            let pmode = if let Some(mut val) = get_property(&obj, w!("PMode")) {
+                                let parsed = variant_u32(&val).unwrap_or(0);
+                                unsafe {
+                                    let _ = VariantClear(&mut val);
+                                }
+                                parsed
+                            } else {
+                                0
+                            };
+                            callback(pmode);
+                        }
+                    }
+                }
+            })
+            .ok();
+        Self { stop, join }
+    }
+}
+
+impl Drop for ModeEventWatcher {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.join.take() {
+            let _ = handle.join();
         }
     }
 }

@@ -1,8 +1,13 @@
 //! Native C-ABI dynamic library (`yl16x_ffi.dll` / `libyl16x_ffi.so`)
 //! for zero-process-overhead in-process hardware control from Qt 6 / C++.
 
-use std::ffi::{c_char, CStr, CString};
+mod numlock;
+mod tray;
+
+use numlock::{NumLockCallback, Yl16xNumLockWatcher};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
+use tray::{TrayCallback, Yl16xTrayHandle};
 use yl16x_core::{
     Backend, BatteryHealthMode, CoreError, CoreResult, EcSleepState, FanCurve, FanCurveStep,
     FanSensitivity, GpuMode, LightEffect, LightState, PerformanceMode, PowerLimits,
@@ -139,6 +144,28 @@ pub struct Yl16xTelemetryRaw {
     pub gpu_power_watts: f32,
     pub gpu_power_limit_watts: f32,
     pub gpu_name: [c_char; 96],
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn yl16x_poll_mode_fast(
+    handle: *mut Yl16xHandle,
+    mode_code_out: *mut u8,
+    quick_cool_out: *mut u8,
+) -> i32 {
+    let Some(h) = handle.as_ref() else {
+        return -1;
+    };
+    let Ok(mode) = h.backend.performance_mode() else {
+        return -1;
+    };
+    let quick = h.backend.quick_cool().unwrap_or(false);
+    if !mode_code_out.is_null() {
+        *mode_code_out = mode.code();
+    }
+    if !quick_cool_out.is_null() {
+        *quick_cool_out = u8::from(quick);
+    }
+    0
 }
 
 #[no_mangle]
@@ -522,4 +549,84 @@ pub unsafe extern "C" fn yl16x_set_gpu_mode(
         _ => return handle_result(Err(CoreError::InvalidArgument), err_out),
     };
     handle_result(h.backend.set_gpu_mode(parsed), err_out)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn yl16x_tray_create(
+    rgba_ptr: *const u8,
+    width: u32,
+    height: u32,
+    callback: Option<TrayCallback>,
+    user_data: *mut c_void,
+) -> *mut Yl16xTrayHandle {
+    tray::create_tray(rgba_ptr, width, height, callback, user_data)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn yl16x_tray_destroy(handle: *mut Yl16xTrayHandle) {
+    tray::destroy_tray(handle);
+}
+
+pub type ModeEventCallback = extern "C" fn(pmode: u32, user_data: *mut c_void);
+
+#[cfg(target_os = "windows")]
+pub struct Yl16xModeWatcher {
+    _watcher: yl16x_backend_windows::wmi::ModeEventWatcher,
+}
+
+#[cfg(not(target_os = "windows"))]
+pub struct Yl16xModeWatcher;
+
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy)]
+struct SendUserData(usize);
+
+#[cfg(target_os = "windows")]
+impl SendUserData {
+    fn as_ptr(self) -> *mut c_void {
+        self.0 as *mut c_void
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn yl16x_mode_watcher_start(
+    callback: Option<ModeEventCallback>,
+    user_data: *mut c_void,
+) -> *mut Yl16xModeWatcher {
+    #[cfg(target_os = "windows")]
+    {
+        let Some(cb) = callback else {
+            return ptr::null_mut();
+        };
+        let ud = SendUserData(user_data as usize);
+        let watcher = yl16x_backend_windows::wmi::ModeEventWatcher::start(move |pmode| {
+            cb(pmode, ud.as_ptr());
+        });
+        Box::into_raw(Box::new(Yl16xModeWatcher { _watcher: watcher }))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (callback, user_data);
+        ptr::null_mut()
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn yl16x_mode_watcher_stop(handle: *mut Yl16xModeWatcher) {
+    if !handle.is_null() {
+        let _ = Box::from_raw(handle);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn yl16x_numlock_watcher_start(
+    callback: Option<NumLockCallback>,
+    user_data: *mut c_void,
+) -> *mut Yl16xNumLockWatcher {
+    numlock::start(callback, user_data)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn yl16x_numlock_watcher_stop(handle: *mut Yl16xNumLockWatcher) {
+    numlock::stop(handle);
 }

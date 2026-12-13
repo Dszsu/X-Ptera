@@ -617,41 +617,80 @@ Controls.ScrollView {
                         readonly property real plotW: Math.max(10, width - padL - padR)
                         readonly property real plotH: Math.max(10, height - padT - padB)
 
+                        property var cpuLinePts: []
+                        property var cpuAreaPts: []
+                        property var gpuLinePts: []
+                        property var gpuAreaPts: []
+                        property real cpuDotY: -100
+                        property real gpuDotY: -100
+                        property bool cpuSinglePoint: false
+                        property bool gpuSinglePoint: false
+
                         function tempToY(val) {
                             return padT + (1.0 - Math.max(0, Math.min(1, (val - 20) / 85.0))) * plotH
                         }
 
-                        function buildPoints(arr) {
-                            if (!arr || arr.length === 0) return []
+                        function rebuildSeries(arr) {
+                            if (!arr || arr.length === 0) {
+                                return { line: [], area: [], dotY: -100, single: false }
+                            }
                             var stepX = plotW / 29.0
                             if (arr.length === 1) {
                                 var y0 = tempToY(arr[0])
-                                return [Qt.point(padL, y0), Qt.point(padL + plotW, y0)]
+                                return {
+                                    line: [Qt.point(padL, y0), Qt.point(padL + plotW, y0)],
+                                    area: [],
+                                    dotY: y0,
+                                    single: true
+                                }
                             }
                             var startIdx = 30 - arr.length
-                            var pts = []
+                            var line = new Array(arr.length)
+                            var area = new Array(arr.length + 2)
                             for (var i = 0; i < arr.length; ++i) {
-                                pts.push(Qt.point(padL + (startIdx + i) * stepX, tempToY(arr[i])))
+                                var pt = Qt.point(padL + (startIdx + i) * stepX, tempToY(arr[i]))
+                                line[i] = pt
+                                area[i] = pt
                             }
-                            return pts
+                            area[arr.length] = Qt.point(padL + (startIdx + arr.length - 1) * stepX, padT + plotH)
+                            area[arr.length + 1] = Qt.point(padL + startIdx * stepX, padT + plotH)
+                            return {
+                                line: line,
+                                area: area,
+                                dotY: line[arr.length - 1].y,
+                                single: false
+                            }
                         }
 
-                        function buildAreaPoints(arr) {
-                            if (!arr || arr.length < 2) return []
-                            var stepX = plotW / 29.0
-                            var startIdx = 30 - arr.length
-                            var pts = []
-                            for (var i = 0; i < arr.length; ++i) {
-                                pts.push(Qt.point(padL + (startIdx + i) * stepX, tempToY(arr[i])))
-                            }
-                            pts.push(Qt.point(padL + (startIdx + arr.length - 1) * stepX, padT + plotH))
-                            pts.push(Qt.point(padL + startIdx * stepX, padT + plotH))
-                            return pts
+                        function refreshChartPaths() {
+                            if (!page.visible || width <= 40 || height <= 30) return
+                            var c = rebuildSeries(Backend.cpuTempHistory)
+                            var g = rebuildSeries(Backend.gpuTempHistory)
+                            cpuLinePts = c.line
+                            cpuAreaPts = c.area
+                            cpuDotY = c.dotY
+                            cpuSinglePoint = c.single
+                            gpuLinePts = g.line
+                            gpuAreaPts = g.area
+                            gpuDotY = g.dotY
+                            gpuSinglePoint = g.single
                         }
 
-                        function lastPointY(arr) {
-                            if (!arr || arr.length === 0) return -100
-                            return tempToY(arr[arr.length - 1])
+                        Component.onCompleted: refreshChartPaths()
+                        onWidthChanged: refreshChartPaths()
+                        onHeightChanged: refreshChartPaths()
+
+                        Connections {
+                            target: page
+                            function onVisibleChanged() {
+                                if (page.visible) trendChart.refreshChartPaths()
+                            }
+                        }
+                        Connections {
+                            target: Backend
+                            function onTelemetryChanged() {
+                                if (page.visible) trendChart.refreshChartPaths()
+                            }
                         }
 
                         // Static grid lines & degree labels
@@ -679,7 +718,7 @@ Controls.ScrollView {
                             }
                         }
 
-                        // Vector fills & curves (gated on page.visible so hidden HomePage builds 0 paths)
+                        // Vector fills & curves (single-pass precomputed point arrays, zero hidden rebuilds)
                         Shape {
                             anchors.fill: parent
                             visible: page.visible
@@ -696,7 +735,7 @@ Controls.ScrollView {
                                     GradientStop { position: 1.0; color: Qt.rgba(page.gpuAccent.r, page.gpuAccent.g, page.gpuAccent.b, 0.0) }
                                 }
                                 PathPolyline {
-                                    path: page.visible ? trendChart.buildAreaPoints(Backend.gpuTempHistory) : []
+                                    path: trendChart.gpuAreaPts
                                 }
                             }
 
@@ -711,61 +750,61 @@ Controls.ScrollView {
                                     GradientStop { position: 1.0; color: Qt.rgba(page.cpuAccent.r, page.cpuAccent.g, page.cpuAccent.b, 0.0) }
                                 }
                                 PathPolyline {
-                                    path: page.visible ? trendChart.buildAreaPoints(Backend.cpuTempHistory) : []
+                                    path: trendChart.cpuAreaPts
                                 }
                             }
 
                             // GPU line
                             ShapePath {
                                 fillColor: "transparent"
-                                strokeColor: (Backend.gpuTempHistory && Backend.gpuTempHistory.length === 1)
+                                strokeColor: trendChart.gpuSinglePoint
                                              ? Qt.rgba(page.gpuAccent.r, page.gpuAccent.g, page.gpuAccent.b, 0.55)
                                              : page.gpuAccent
-                                strokeWidth: (Backend.gpuTempHistory && Backend.gpuTempHistory.length === 1) ? 1.5 : 2.4
-                                strokeStyle: (Backend.gpuTempHistory && Backend.gpuTempHistory.length === 1)
+                                strokeWidth: trendChart.gpuSinglePoint ? 1.5 : 2.4
+                                strokeStyle: trendChart.gpuSinglePoint
                                              ? ShapePath.DashLine : ShapePath.SolidLine
                                 dashPattern: [4, 4]
                                 joinStyle: ShapePath.RoundJoin
                                 capStyle: ShapePath.RoundCap
                                 PathPolyline {
-                                    path: page.visible ? trendChart.buildPoints(Backend.gpuTempHistory) : []
+                                    path: trendChart.gpuLinePts
                                 }
                             }
 
                             // CPU line
                             ShapePath {
                                 fillColor: "transparent"
-                                strokeColor: (Backend.cpuTempHistory && Backend.cpuTempHistory.length === 1)
+                                strokeColor: trendChart.cpuSinglePoint
                                              ? Qt.rgba(page.cpuAccent.r, page.cpuAccent.g, page.cpuAccent.b, 0.55)
                                              : page.cpuAccent
-                                strokeWidth: (Backend.cpuTempHistory && Backend.cpuTempHistory.length === 1) ? 1.5 : 2.4
-                                strokeStyle: (Backend.cpuTempHistory && Backend.cpuTempHistory.length === 1)
+                                strokeWidth: trendChart.cpuSinglePoint ? 1.5 : 2.4
+                                strokeStyle: trendChart.cpuSinglePoint
                                              ? ShapePath.DashLine : ShapePath.SolidLine
                                 dashPattern: [4, 4]
                                 joinStyle: ShapePath.RoundJoin
                                 capStyle: ShapePath.RoundCap
                                 PathPolyline {
-                                    path: page.visible ? trendChart.buildPoints(Backend.cpuTempHistory) : []
+                                    path: trendChart.cpuLinePts
                                 }
                             }
                         }
 
                         // GPU latest value dot
                         Rectangle {
-                            visible: Backend.gpuTempHistory && Backend.gpuTempHistory.length > 0
+                            visible: trendChart.gpuDotY >= 0
                             width: 8; height: 8; radius: 4
                             color: page.gpuAccent
                             x: trendChart.padL + trendChart.plotW - 4
-                            y: trendChart.lastPointY(Backend.gpuTempHistory) - 4
+                            y: trendChart.gpuDotY - 4
                         }
 
                         // CPU latest value dot
                         Rectangle {
-                            visible: Backend.cpuTempHistory && Backend.cpuTempHistory.length > 0
+                            visible: trendChart.cpuDotY >= 0
                             width: 8; height: 8; radius: 4
                             color: page.cpuAccent
                             x: trendChart.padL + trendChart.plotW - 4
-                            y: trendChart.lastPointY(Backend.cpuTempHistory) - 4
+                            y: trendChart.cpuDotY - 4
                         }
                     }
                 }

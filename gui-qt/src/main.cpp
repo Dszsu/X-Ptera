@@ -1,39 +1,246 @@
-#include <QAction>
-#include <QApplication>
+#include <QAbstractNativeEventFilter>
 #include <QFont>
+#include <QGuiApplication>
 #include <QIcon>
-#include <QMenu>
+#include <QImage>
+#include <QLibrary>
+#include <QMetaObject>
 #include <QPainter>
 #include <QPixmap>
+#include <QPixmapCache>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
-#include <QSystemTrayIcon>
+#include <QSessionManager>
 #include <QTimer>
 #include <QUrl>
+#include <cstdint>
+#include <memory>
+
+#ifdef Q_OS_WINDOWS
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 #include "backendbridge.h"
 
+class MemoryManager : public QObject
+{
+    Q_OBJECT
+public:
+    explicit MemoryManager(QQmlApplicationEngine *engine, QObject *parent = nullptr)
+        : QObject(parent)
+        , m_engine(engine)
+    {}
+
+    Q_INVOKABLE void trim(bool aggressive = false)
+    {
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        if (m_engine) {
+            m_engine->collectGarbage();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            m_engine->trimComponentCache();
+        }
+        if (aggressive) {
+            QPixmapCache::clear();
+#ifdef Q_OS_WINDOWS
+            HeapCompact(GetProcessHeap(), 0);
+            SetProcessWorkingSetSizeEx(
+                GetCurrentProcess(),
+                static_cast<SIZE_T>(-1),
+                static_cast<SIZE_T>(-1),
+                0);
+#endif
+        }
+    }
+
+private:
+    QQmlApplicationEngine *m_engine = nullptr;
+};
+
+#ifdef Q_OS_WINDOWS
+// Respond promptly to Windows Installer Restart Manager & OS shutdown messages
+// even when the main window is hidden in the system tray.
+class WindowsSessionCloseFilter : public QAbstractNativeEventFilter
+{
+public:
+    bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override
+    {
+        if (eventType == "windows_generic_MSG" || eventType == "windows_dispatcher_MSG") {
+            auto *msg = static_cast<MSG *>(message);
+            if (msg->message == WM_QUERYENDSESSION) {
+                if (result) *result = 1;
+                return true;
+            }
+            if (msg->message == WM_ENDSESSION && msg->wParam != 0) {
+                QCoreApplication::quit();
+                if (result) *result = 0;
+                return true;
+            }
+        }
+        return false;
+    }
+};
+#endif
+
+namespace {
+
+using TrayCallback = void (*)(int32_t action, void *userData);
+using FnTrayCreate = void *(*)(const uint8_t *rgba, uint32_t w, uint32_t h, TrayCallback cb, void *userData);
+using FnTrayDestroy = void (*)(void *handle);
+
+struct NativeTrayBridge {
+    QLibrary lib;
+    FnTrayDestroy destroyFn = nullptr;
+    void *handle = nullptr;
+    QQuickWindow *window = nullptr;
+    BackendBridge *backend = nullptr;
+    QGuiApplication *app = nullptr;
+
+    static void onTrayAction(int32_t action, void *userData)
+    {
+        auto *self = static_cast<NativeTrayBridge *>(userData);
+        if (!self || !self->app) {
+            return;
+        }
+        QMetaObject::invokeMethod(
+            self->app,
+            [self, action]() {
+                switch (action) {
+                case 0: // toggle show/hide
+                    if (self->window) {
+                        const bool minimized = (self->window->windowStates() & Qt::WindowMinimized) != 0;
+                        if (self->window->isVisible() && !minimized) {
+                            self->window->hide();
+                        } else {
+                            if (minimized) {
+                                self->window->setWindowStates(self->window->windowStates() & ~Qt::WindowMinimized);
+                            }
+                            self->window->show();
+                            self->window->raise();
+                            self->window->requestActivate();
+                        }
+                    }
+                    break;
+                case 1: // show
+                    if (self->window) {
+                        if (self->window->windowStates() & Qt::WindowMinimized) {
+                            self->window->setWindowStates(self->window->windowStates() & ~Qt::WindowMinimized);
+                        }
+                        self->window->show();
+                        self->window->raise();
+                        self->window->requestActivate();
+                    }
+                    break;
+                case 2:
+                    if (self->backend) self->backend->setPerformanceMode(QStringLiteral("quiet"));
+                    break;
+                case 3:
+                    if (self->backend) self->backend->setPerformanceMode(QStringLiteral("balanced"));
+                    break;
+                case 4:
+                    if (self->backend) self->backend->setPerformanceMode(QStringLiteral("performance"));
+                    break;
+                case 5:
+                    if (self->backend) self->backend->setPerformanceMode(QStringLiteral("custom"));
+                    break;
+                case 6:
+                    if (self->backend) self->backend->setQuickCool(!self->backend->quickCool());
+                    break;
+                case 7:
+                    QCoreApplication::quit();
+                    break;
+                default:
+                    break;
+                }
+            },
+            Qt::QueuedConnection);
+    }
+
+    bool init(const QIcon &icon, QQuickWindow *win, BackendBridge *be, QGuiApplication *guiApp)
+    {
+        window = win;
+        backend = be;
+        app = guiApp;
+
+        const QByteArray env = qgetenv("YL16X_FFI");
+        QStringList candidates;
+        if (!env.isEmpty()) candidates << QString::fromUtf8(env);
+#ifdef Q_OS_WINDOWS
+        candidates << (QCoreApplication::applicationDirPath() + "/yl16x_ffi.dll")
+                   << "yl16x_ffi";
+#else
+        candidates << (QCoreApplication::applicationDirPath() + "/libyl16x_ffi.so")
+                   << (QCoreApplication::applicationDirPath() + "/../lib/x86_64-linux-gnu/libyl16x_ffi.so")
+                   << (QCoreApplication::applicationDirPath() + "/../lib/libyl16x_ffi.so")
+                   << "/usr/lib/x86_64-linux-gnu/libyl16x_ffi.so"
+                   << "/usr/local/lib/libyl16x_ffi.so"
+                   << "/usr/lib/libyl16x_ffi.so"
+                   << "yl16x_ffi";
+#endif
+        for (const QString &path : candidates) {
+            lib.setFileName(path);
+            if (lib.load()) {
+                break;
+            }
+        }
+        if (!lib.isLoaded()) {
+            return false;
+        }
+
+        auto createFn = reinterpret_cast<FnTrayCreate>(lib.resolve("yl16x_tray_create"));
+        destroyFn = reinterpret_cast<FnTrayDestroy>(lib.resolve("yl16x_tray_destroy"));
+        if (!createFn || !destroyFn) {
+            return false;
+        }
+
+        const QImage img = icon.pixmap(32, 32).toImage().convertToFormat(QImage::Format_RGBA8888);
+        if (img.isNull()) {
+            return false;
+        }
+        handle = createFn(img.constBits(), static_cast<uint32_t>(img.width()),
+                          static_cast<uint32_t>(img.height()), &NativeTrayBridge::onTrayAction, this);
+        return handle != nullptr;
+    }
+
+    ~NativeTrayBridge()
+    {
+        if (handle && destroyFn) {
+            destroyFn(handle);
+            handle = nullptr;
+        }
+    }
+};
+
+} // namespace
+
 static QIcon createAppIcon()
 {
-    QPixmap pm(64, 64);
-    pm.fill(Qt::transparent);
-    QPainter p(&pm);
-    p.setRenderHint(QPainter::Antialiasing, true);
+    QIcon icon;
+    for (const int sz : {16, 24, 32, 48, 64, 128}) {
+        QPixmap pm(sz, sz);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing, true);
 
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor("#2979FF"));
-    p.drawRoundedRect(6, 6, 52, 52, 16, 16);
+        const qreal s = sz / 64.0;
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor("#2979FF"));
+        p.drawRoundedRect(QRectF(6 * s, 6 * s, 52 * s, 52 * s), 16 * s, 16 * s);
 
-    // Minimalist geometric "X" mark for 16X
-    QPen pen(Qt::white, 6.0, Qt::SolidLine, Qt::RoundCap);
-    p.setPen(pen);
-    p.drawLine(QPointF(21, 21), QPointF(43, 43));
-    p.drawLine(QPointF(43, 21), QPointF(21, 43));
-    return QIcon(pm);
+        // Minimalist geometric "X" mark for 16X
+        QPen pen(Qt::white, 6.0 * s, Qt::SolidLine, Qt::RoundCap);
+        p.setPen(pen);
+        p.drawLine(QPointF(21 * s, 21 * s), QPointF(43 * s, 43 * s));
+        p.drawLine(QPointF(43 * s, 21 * s), QPointF(21 * s, 43 * s));
+        icon.addPixmap(pm);
+    }
+    return icon;
 }
 
 int main(int argc, char *argv[])
@@ -48,11 +255,19 @@ int main(int argc, char *argv[])
     }
 #endif
 
-    QApplication app(argc, argv);
+    QGuiApplication app(argc, argv);
     app.setApplicationName("YiLong 16X Control Center");
     app.setOrganizationName("YiLong16X");
     const QIcon appIcon = createAppIcon();
     app.setWindowIcon(appIcon);
+
+#ifdef Q_OS_WINDOWS
+    WindowsSessionCloseFilter sessionCloseFilter;
+    app.installNativeEventFilter(&sessionCloseFilter);
+#endif
+    QObject::connect(&app, &QGuiApplication::commitDataRequest, &app, [](QSessionManager &) {
+        QCoreApplication::quit();
+    });
 
 #ifdef Q_OS_WINDOWS
     app.setFont(QFont("Microsoft YaHei UI", 10));
@@ -67,6 +282,7 @@ int main(int argc, char *argv[])
     bool initialLight = false;
     bool testDialog = false;
     bool testSplash = false;
+    QString testOsdMode;
     const QStringList args = app.arguments();
     for (int i = 1; i < args.size(); ++i) {
         if (args.at(i) == "--screenshot" && i + 1 < args.size()) {
@@ -85,6 +301,8 @@ int main(int argc, char *argv[])
             testDialog = true;
         } else if (args.at(i) == "--test-splash") {
             testSplash = true;
+        } else if (args.at(i) == "--test-osd" && i + 1 < args.size()) {
+            testOsdMode = args.at(++i);
         }
     }
 
@@ -92,8 +310,10 @@ int main(int argc, char *argv[])
 
     BackendBridge backend;
     QQmlApplicationEngine engine;
+    MemoryManager memoryManager(&engine);
     engine.addImportPath("qrc:/qt/qml");
     engine.rootContext()->setContextProperty("Backend", &backend);
+    engine.rootContext()->setContextProperty("AppMemory", &memoryManager);
     engine.rootContext()->setContextProperty("InitialPage", initialPage);
     engine.rootContext()->setContextProperty("InitialSeed", initialSeed);
     engine.rootContext()->setContextProperty("HasThemeOverride", hasThemeOverride);
@@ -101,6 +321,7 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("IsScreenshotMode", !screenshotPath.isEmpty());
     engine.rootContext()->setContextProperty("TestOpenMuxDialog", testDialog);
     engine.rootContext()->setContextProperty("TestSplash", testSplash);
+    engine.rootContext()->setContextProperty("TestOsdMode", testOsdMode);
     engine.loadFromModule("YiLong16X", "Main");
     if (engine.rootObjects().isEmpty()) {
         return -1;
@@ -118,59 +339,40 @@ int main(int argc, char *argv[])
         window->setPersistentGraphics(false);
         window->setPersistentSceneGraph(false);
     }
-
-    // Native System Tray for instant mode switching & low-overhead background operation
-    QSystemTrayIcon *tray = nullptr;
-    if (screenshotPath.isEmpty() && QSystemTrayIcon::isSystemTrayAvailable() && window) {
-        tray = new QSystemTrayIcon(appIcon, &app);
-        tray->setToolTip("翼龙 16X 控制中心");
-
-        auto *menu = new QMenu();
-        QAction *showAct = menu->addAction("显示主界面");
-        menu->addSeparator();
-        QAction *quietAct = menu->addAction("静音模式");
-        QAction *balAct = menu->addAction("均衡模式");
-        QAction *perfAct = menu->addAction("狂暴模式");
-        QAction *custAct = menu->addAction("自定义模式");
-        menu->addSeparator();
-        QAction *coolAct = menu->addAction("切换一键强冷");
-        menu->addSeparator();
-        QAction *quitAct = menu->addAction("退出控制中心");
-
-        QObject::connect(showAct, &QAction::triggered, window, [window]() {
-            window->show();
-            window->raise();
-            window->requestActivate();
-        });
-        QObject::connect(quietAct, &QAction::triggered, &backend, [&]() { backend.setPerformanceMode("quiet"); });
-        QObject::connect(balAct, &QAction::triggered, &backend, [&]() { backend.setPerformanceMode("balanced"); });
-        QObject::connect(perfAct, &QAction::triggered, &backend, [&]() { backend.setPerformanceMode("performance"); });
-        QObject::connect(custAct, &QAction::triggered, &backend, [&]() { backend.setPerformanceMode("custom"); });
-        QObject::connect(coolAct, &QAction::triggered, &backend, [&]() { backend.setQuickCool(!backend.quickCool()); });
-        QObject::connect(quitAct, &QAction::triggered, &app, &QCoreApplication::quit);
-
-        QObject::connect(tray, &QSystemTrayIcon::activated, window, [window](QSystemTrayIcon::ActivationReason reason) {
-            if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
-                if (window->isVisible()) {
-                    window->hide();
-                } else {
-                    window->show();
-                    window->raise();
-                    window->requestActivate();
-                }
-            }
-        });
-
-        tray->setContextMenu(menu);
-        tray->show();
+    auto *osdWindow = rootObject->findChild<QQuickWindow *>("modeOsdWindow");
+    if (osdWindow) {
+        osdWindow->setPersistentGraphics(false);
+        osdWindow->setPersistentSceneGraph(false);
     }
 
-    if (!testSplash) {
+    // Cross-platform lightweight tray via Rust `tauri-apps/tray-icon` (Win32 + Linux ksni, zero Qt6Widgets)
+    std::unique_ptr<NativeTrayBridge> tray;
+    if (screenshotPath.isEmpty() && window) {
+        tray = std::make_unique<NativeTrayBridge>();
+        if (tray->init(appIcon, window, &backend, &app)) {
+            app.setQuitOnLastWindowClosed(false);
+            window->setProperty("trayAvailable", true);
+        } else {
+            tray.reset();
+        }
+    }
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [&tray]() {
+        tray.reset();
+    });
+
+    if (!testSplash && testOsdMode.isEmpty()) {
         backend.refresh();
     }
 
     if (!screenshotPath.isEmpty() && window) {
-        if (testSplash) {
+        if (!testOsdMode.isEmpty()) {
+            QTimer::singleShot(350, [rootObject, screenshotPath]() {
+                if (auto *osd = rootObject->findChild<QQuickWindow *>("modeOsdWindow")) {
+                    osd->grabWindow().save(screenshotPath);
+                }
+                QCoreApplication::exit(0);
+            });
+        } else if (testSplash) {
             QTimer::singleShot(420, [window, screenshotPath]() {
                 window->grabWindow().save(screenshotPath);
                 QCoreApplication::exit(0);
@@ -199,3 +401,5 @@ int main(int argc, char *argv[])
 
     return app.exec();
 }
+
+#include "main.moc"

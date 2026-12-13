@@ -353,6 +353,49 @@ Controls.ScrollView {
             }
         }
 
+        // === Card 2.8: OSD Overlay Switch ===
+        Card {
+            type: "elevated"
+            radius: 24
+            padding: 20
+            Layout.fillWidth: true
+            Layout.leftMargin: 24
+            Layout.rightMargin: 24
+            Layout.preferredHeight: osdRow.implicitHeight + 40
+
+            RowLayout {
+                id: osdRow
+                anchors.left: parent.left
+                anchors.right: parent.right
+                spacing: 12
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Text {
+                        Layout.fillWidth: true
+                        text: "状态切换浮窗提示（OSD）"
+                        color: Theme.color.onSurfaceColor
+                        font.pixelSize: 16
+                        font.weight: Font.Bold
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "切换性能模式、一键强冷或数字键盘（NumLock）时弹出极简浮窗；关闭后将停止后台监听与轮询"
+                        color: Theme.color.onSurfaceVariantColor
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                    }
+                }
+
+                Switch {
+                    autoToggle: false
+                    checked: Backend.osdEnabled
+                    onToggled: function(next) { Backend.setOsdEnabled(next) }
+                }
+            }
+        }
+
         // === Card 3: Material You Dynamic Theme Customizer ===
         Card {
             type: "elevated"

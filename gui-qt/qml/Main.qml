@@ -17,6 +17,7 @@ Controls.ApplicationWindow {
     color: "transparent"
 
     readonly property bool isMaximized: root.visibility === Window.Maximized
+    property bool trayAvailable: false
     property int currentPage: InitialPage
     property string pendingMuxCode: ""
     property string pendingMuxLabel: ""
@@ -55,6 +56,36 @@ Controls.ApplicationWindow {
             pendingMuxLabel = "混合输出"
             muxDialog.open()
         }
+        if (TestOsdMode && TestOsdMode.length > 0) {
+            if (TestOsdMode === "quickcool") {
+                showModeOsd("quickCool", "Performance", true, true)
+            } else if (TestOsdMode === "numlock-on") {
+                showModeOsd("numLock", "", true, true)
+            } else if (TestOsdMode === "numlock-off") {
+                showModeOsd("numLock", "", false, true)
+            } else {
+                showModeOsd("mode", TestOsdMode, false, true)
+            }
+        }
+    }
+
+    function showModeOsd(kind, mode, quickCool, isPreview) {
+        if (!modeOsdLoader.active) {
+            modeOsdLoader.active = true
+        }
+        if (modeOsdLoader.item) {
+            modeOsdLoader.item.showMode(kind, mode, quickCool, !!isPreview)
+        }
+    }
+
+    property double lastWakePollMs: 0
+
+    function triggerWakeTelemetry(includeGpu) {
+        if (!Backend.ready) return
+        var now = Date.now()
+        if (now - root.lastWakePollMs < 1500) return
+        root.lastWakePollMs = now
+        Backend.refreshTelemetry(includeGpu)
     }
 
     // Adaptive in-process zero-JSON telemetry poll:
@@ -65,22 +96,66 @@ Controls.ApplicationWindow {
         interval: !root.active ? 5000 : (root.currentPage === 0 ? 2000 : 4000)
         running: Backend.ready && root.visible && root.visibility !== Window.Minimized
         repeat: true
-        onTriggered: Backend.refreshTelemetry(root.currentPage === 0)
+        onTriggered: {
+            root.lastWakePollMs = Date.now()
+            Backend.refreshTelemetry(root.currentPage === 0)
+        }
+    }
+
+    // Reclaim QML GC heap, component cache, and OS working set shortly after minimizing/hiding to tray
+    Timer {
+        id: backgroundTrimTimer
+        interval: 1500
+        repeat: false
+        onTriggered: {
+            if (!root.visible || root.visibility === Window.Minimized) {
+                pageHost.evictInactivePages(true)
+                AppMemory.trim(true)
+            }
+        }
+    }
+
+    // Top-right "X" button calls root.hide() directly (never triggers onClosing).
+    // External WM_CLOSE (MSI Restart Manager, taskkill, Alt+F4, taskbar Close) triggers
+    // onClosing and must exit cleanly so installers/shutdowns never hang!
+    onClosing: function(close) {
+        if (!IsScreenshotMode) {
+            close.accepted = true
+            Qt.quit()
+        }
     }
 
     onVisibleChanged: {
-        if (visible && Backend.ready) {
-            Backend.refreshTelemetry(root.currentPage === 0)
+        if (visible) {
+            backgroundTrimTimer.stop()
+            if (pageHost) pageHost.ensureCurrentPageLoaded()
+            triggerWakeTelemetry(root.currentPage === 0)
+        } else {
+            backgroundTrimTimer.restart()
         }
     }
     onVisibilityChanged: {
-        if (visible && visibility !== Window.Minimized && Backend.ready) {
-            Backend.refreshTelemetry(root.currentPage === 0)
+        if (visible && visibility !== Window.Minimized) {
+            backgroundTrimTimer.stop()
+            if (pageHost) pageHost.ensureCurrentPageLoaded()
+            triggerWakeTelemetry(root.currentPage === 0)
+        } else if (visibility === Window.Minimized) {
+            backgroundTrimTimer.restart()
         }
     }
     onCurrentPageChanged: {
-        if (currentPage === 0 && Backend.ready && root.visible) {
-            Backend.refreshTelemetry(true)
+        if (currentPage === 0 && root.visible) {
+            triggerWakeTelemetry(true)
+        }
+    }
+
+    Loader {
+        id: modeOsdLoader
+        active: false
+        sourceComponent: Component {
+            ModeOsdWindow {
+                onDismissed: modeOsdLoader.active = false
+            }
         }
     }
 
@@ -90,6 +165,11 @@ Controls.ApplicationWindow {
             snackbar.isError = isError
             snackbar.text = text
             snackbar.open()
+        }
+        function onModeOsdRequested(kind, mode, quickCool) {
+            if (!IsScreenshotMode && Backend.osdEnabled) {
+                root.showModeOsd(kind, mode, quickCool, false)
+            }
         }
         function onSettingsChanged() {
             if (Backend.ready && !root.splashDismissed && !TestSplash && !splashExitAnim.running) {
@@ -510,7 +590,7 @@ Controls.ApplicationWindow {
                             }
                         }
 
-                        // Self-drawn MD3 Close button (vivid error tint on hover)
+                        // Self-drawn MD3 Close button (minimizes to system tray when tray is active)
                         Rectangle {
                             width: 34; height: 34; radius: 17
                             scale: closeMa.pressed ? 0.88 : 1.0
@@ -531,7 +611,13 @@ Controls.ApplicationWindow {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: Qt.quit()
+                                onClicked: {
+                                    if (root.trayAvailable) {
+                                        root.hide()
+                                    } else {
+                                        Qt.quit()
+                                    }
+                                }
                             }
                         }
                     }
@@ -544,10 +630,47 @@ Controls.ApplicationWindow {
                     Layout.fillHeight: true
                     clip: true
 
-                    // Lazy-loaded pages: only instantiate secondary pages on first visit, then keep cached!
-                    property bool tuningVisited: root.currentPage === 1
-                    property bool lightingVisited: root.currentPage === 2
-                    property bool systemVisited: root.currentPage === 3
+                    // Lazy-loaded secondary pages with delayed eviction (20s idle -> unload & GC,
+                    // keeping rapid back-and-forth switching instant while preventing permanent RAM bloat)
+                    property bool tuningLoaded: root.currentPage === 1
+                    property bool lightingLoaded: root.currentPage === 2
+                    property bool systemLoaded: root.currentPage === 3
+                    property int pageSwitchCount: 0
+
+                    function ensureCurrentPageLoaded() {
+                        if (root.currentPage === 1 && !tuningLoaded) tuningLoaded = true
+                        else if (root.currentPage === 2 && !lightingLoaded) lightingLoaded = true
+                        else if (root.currentPage === 3 && !systemLoaded) systemLoaded = true
+                    }
+
+                    function evictInactivePages(fromBackground) {
+                        var evicted = false
+                        if (tuningLoaded && (fromBackground || root.currentPage !== 1)) {
+                            var tItem = tuningLoader.item
+                            if (!tItem || (!tItem.powerDirty && !tItem.fanDirty)) {
+                                tuningLoaded = false
+                                evicted = true
+                            }
+                        }
+                        if (lightingLoaded && (fromBackground || root.currentPage !== 2)) {
+                            lightingLoaded = false
+                            evicted = true
+                        }
+                        if (systemLoaded && (fromBackground || root.currentPage !== 3)) {
+                            systemLoaded = false
+                            evicted = true
+                        }
+                        if (evicted && !fromBackground) {
+                            Qt.callLater(function() { AppMemory.trim(false) })
+                        }
+                    }
+
+                    Timer {
+                        id: pageEvictTimer
+                        interval: 20000
+                        repeat: false
+                        onTriggered: pageHost.evictInactivePages(false)
+                    }
 
                     ParallelAnimation {
                         id: pageEnterAnim
@@ -575,9 +698,19 @@ Controls.ApplicationWindow {
                         height: parent.height
                         currentIndex: root.currentPage
                         onCurrentIndexChanged: {
-                            if (currentIndex === 1) pageHost.tuningVisited = true
-                            else if (currentIndex === 2) pageHost.lightingVisited = true
-                            else if (currentIndex === 3) pageHost.systemVisited = true
+                            if (currentIndex === 1) pageHost.tuningLoaded = true
+                            else if (currentIndex === 2) pageHost.lightingLoaded = true
+                            else if (currentIndex === 3) pageHost.systemLoaded = true
+
+                            // Schedule delayed eviction of any now-inactive secondary pages
+                            if (pageHost.tuningLoaded || pageHost.lightingLoaded || pageHost.systemLoaded) {
+                                pageEvictTimer.restart()
+                            }
+                            pageHost.pageSwitchCount += 1
+                            if (pageHost.pageSwitchCount >= 12) {
+                                pageHost.pageSwitchCount = 0
+                                Qt.callLater(function() { AppMemory.trim(false) })
+                            }
                             if (!IsScreenshotMode) {
                                 pageEnterAnim.restart()
                             }
@@ -588,17 +721,20 @@ Controls.ApplicationWindow {
                         }
 
                         Loader {
-                            active: pageHost.tuningVisited
+                            id: tuningLoader
+                            active: pageHost.tuningLoaded
                             sourceComponent: Component { TuningPage {} }
                         }
 
                         Loader {
-                            active: pageHost.lightingVisited
+                            id: lightingLoader
+                            active: pageHost.lightingLoaded
                             sourceComponent: Component { LightingPage {} }
                         }
 
                         Loader {
-                            active: pageHost.systemVisited
+                            id: systemLoader
+                            active: pageHost.systemLoaded
                             sourceComponent: Component {
                                 SystemPage {
                                     onRequestMuxSwitch: function(code, label) {
