@@ -1,11 +1,11 @@
 use clap::{Parser, Subcommand, ValueEnum};
-use yl16x_core::{
+use xptera_core::{
     Backend, BatteryHealthMode, CoreError, CoreResult, EcSleepState, FanCurve, FanCurveStep,
     FanSensitivity, GpuMode, LightEffect, LightState, PerformanceMode, PowerLimits,
 };
 
 #[derive(Debug, Parser)]
-#[command(name = "yl16x", version, about = "YiLong 16X control center")]
+#[command(name = "xptera-cli", version, about = "X-Ptera hardware control CLI for Mechrevo YiLong 16X")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -235,12 +235,12 @@ fn parse_fan_curve(values: &str) -> CoreResult<FanCurve> {
 fn open_backend() -> CoreResult<Box<dyn Backend>> {
     #[cfg(target_os = "windows")]
     {
-        let backend = yl16x_backend_windows::WindowsBackend::open()?;
+        let backend = xptera_backend_windows::WindowsBackend::open()?;
         Ok(Box::new(backend))
     }
     #[cfg(target_os = "linux")]
     {
-        let backend = yl16x_backend_linux::LinuxBackend::open()?;
+        let backend = xptera_backend_linux::LinuxBackend::open()?;
         Ok(Box::new(backend))
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
@@ -282,6 +282,20 @@ fn print_telemetry(backend: &dyn Backend, json: bool) -> CoreResult<()> {
         "temp: CPU {} C / GPU {} C",
         snapshot.thermal_state.cpu_temperature, snapshot.thermal_state.gpu_temperature
     );
+    if snapshot.cpu_telemetry.power_available {
+        println!(
+            "cpu: {:.1}W | {} MHz | {}%",
+            snapshot.cpu_telemetry.power_watts,
+            snapshot.cpu_telemetry.clock_mhz,
+            snapshot.cpu_telemetry.utilization_percent
+        );
+    } else {
+        println!(
+            "cpu: {} MHz | {}%",
+            snapshot.cpu_telemetry.clock_mhz,
+            snapshot.cpu_telemetry.utilization_percent
+        );
+    }
     println!(
         "fan: CPU {} RPM / GPU {} RPM",
         snapshot.fan_state.cpu_rpm, snapshot.fan_state.gpu_rpm
@@ -315,8 +329,16 @@ fn print_status(backend: &dyn Backend, json: bool) -> CoreResult<()> {
     println!("backend: {}", backend.id());
     println!("mode: {}", status.performance_mode.label());
     println!(
-        "cpu temperature: {} C",
-        status.thermal_state.cpu_temperature
+        "cpu temperature: {} C ({}{}{} MHz, {}%)",
+        status.thermal_state.cpu_temperature,
+        if status.cpu_telemetry.power_available {
+            format!("{:.1}W, ", status.cpu_telemetry.power_watts)
+        } else {
+            String::new()
+        },
+        "",
+        status.cpu_telemetry.clock_mhz,
+        status.cpu_telemetry.utilization_percent
     );
     println!(
         "gpu temperature: {} C",
@@ -393,7 +415,7 @@ const fn yes_no(value: bool) -> &'static str {
 fn main() {
     let cli = Cli::parse();
     if let Err(error) = run(cli.command) {
-        eprintln!("yl16x: {error}");
+        eprintln!("xptera-cli: {error}");
         std::process::exit(1);
     }
 }

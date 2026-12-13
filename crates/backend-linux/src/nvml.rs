@@ -3,7 +3,7 @@
 
 use std::ffi::{c_char, c_uint, c_void, CStr};
 use std::sync::Mutex;
-use yl16x_core::GpuTelemetry;
+use xptera_core::GpuTelemetry;
 
 const NVML_SUCCESS: u32 = 0;
 const NVML_TEMPERATURE_GPU: c_uint = 0;

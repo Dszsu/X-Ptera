@@ -35,12 +35,12 @@ mod imp {
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-    pub struct Yl16xTrayHandle {
+    pub struct XPteraTrayHandle {
         _tray: TrayIcon,
         alive: Arc<AtomicBool>,
     }
 
-    impl Drop for Yl16xTrayHandle {
+    impl Drop for XPteraTrayHandle {
         fn drop(&mut self) {
             self.alive.store(false, Ordering::SeqCst);
             TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
@@ -54,7 +54,7 @@ mod imp {
         height: u32,
         callback: Option<TrayCallback>,
         user_data: *mut c_void,
-    ) -> *mut Yl16xTrayHandle {
+    ) -> *mut XPteraTrayHandle {
         let Some(cb) = callback else {
             return std::ptr::null_mut();
         };
@@ -139,7 +139,7 @@ mod imp {
         }
 
         let Ok(tray) = TrayIconBuilder::new()
-            .with_tooltip("翼龙 16X 控制中心")
+            .with_tooltip("X-Ptera")
             .with_icon(icon)
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
@@ -149,10 +149,10 @@ mod imp {
             return std::ptr::null_mut();
         };
 
-        Box::into_raw(Box::new(Yl16xTrayHandle { _tray: tray, alive }))
+        Box::into_raw(Box::new(XPteraTrayHandle { _tray: tray, alive }))
     }
 
-    pub unsafe fn destroy_tray(handle: *mut Yl16xTrayHandle) {
+    pub unsafe fn destroy_tray(handle: *mut XPteraTrayHandle) {
         if !handle.is_null() {
             let _ = Box::from_raw(handle);
         }
@@ -174,16 +174,16 @@ mod imp {
 
     impl Tray for LinuxTray {
         fn id(&self) -> String {
-            "yl16x-control-center".into()
+            "x-ptera".into()
         }
 
         fn title(&self) -> String {
-            "翼龙 16X 控制中心".into()
+            "X-Ptera".into()
         }
 
         fn tool_tip(&self) -> ToolTip {
             ToolTip {
-                title: "翼龙 16X 控制中心".into(),
+                title: "X-Ptera".into(),
                 ..Default::default()
             }
         }
@@ -247,11 +247,11 @@ mod imp {
         }
     }
 
-    pub struct Yl16xTrayHandle {
+    pub struct XPteraTrayHandle {
         handle: ksni::blocking::Handle<LinuxTray>,
     }
 
-    impl Drop for Yl16xTrayHandle {
+    impl Drop for XPteraTrayHandle {
         fn drop(&mut self) {
             self.handle.shutdown();
         }
@@ -263,7 +263,7 @@ mod imp {
         height: u32,
         callback: Option<TrayCallback>,
         user_data: *mut c_void,
-    ) -> *mut Yl16xTrayHandle {
+    ) -> *mut XPteraTrayHandle {
         let Some(cb) = callback else {
             return std::ptr::null_mut();
         };
@@ -295,12 +295,12 @@ mod imp {
             ud: SendUserData::new(user_data),
         };
         match tray.spawn() {
-            Ok(handle) => Box::into_raw(Box::new(Yl16xTrayHandle { handle })),
+            Ok(handle) => Box::into_raw(Box::new(XPteraTrayHandle { handle })),
             Err(_) => std::ptr::null_mut(),
         }
     }
 
-    pub unsafe fn destroy_tray(handle: *mut Yl16xTrayHandle) {
+    pub unsafe fn destroy_tray(handle: *mut XPteraTrayHandle) {
         if !handle.is_null() {
             let _ = Box::from_raw(handle);
         }
@@ -310,17 +310,17 @@ mod imp {
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
 mod imp {
     use super::*;
-    pub struct Yl16xTrayHandle;
+    pub struct XPteraTrayHandle;
     pub unsafe fn create_tray(
         _: *const u8,
         _: u32,
         _: u32,
         _: Option<TrayCallback>,
         _: *mut c_void,
-    ) -> *mut Yl16xTrayHandle {
+    ) -> *mut XPteraTrayHandle {
         std::ptr::null_mut()
     }
-    pub unsafe fn destroy_tray(_: *mut Yl16xTrayHandle) {}
+    pub unsafe fn destroy_tray(_: *mut XPteraTrayHandle) {}
 }
 
-pub use imp::{create_tray, destroy_tray, Yl16xTrayHandle};
+pub use imp::{create_tray, destroy_tray, XPteraTrayHandle};

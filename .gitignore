@@ -6,6 +6,7 @@
 
 # Build & packaging outputs
 /target/
+/build/
 /build-qt/
 /build-qt-linux/
 /dist/
@@ -14,12 +15,8 @@
 /debian/*.debhelper*
 /debian/*.substvars
 /debian/tmp/
-/debian/yl16x-wmi-dkms/
-/debian/yilong16x-control-center/
-
-# Unused legacy prototypes
-/crates/gui/
-/gui-qt/qml/components/
+/debian/xptera-wmi-dkms/
+/debian/x-ptera/
 
 # Logs, binaries & OS clutter
 *.log

@@ -4,18 +4,19 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
-use yl16x_core::{
-    Backend, BatteryHealthMode, CapabilityReport, CoreError, CoreResult, EcSleepState, FanCurve,
-    FanCurveStep, FanSensitivity, FanState, GpuMode, GpuTelemetry, LightEffect, LightState,
-    MachineInfo, PerformanceMode, PowerLimits, PowerState, SystemStatus, TelemetrySnapshot,
-    ThermalState,
+use xptera_core::{
+    Backend, BatteryHealthMode, CapabilityReport, CoreError, CoreResult, CpuTelemetry,
+    EcSleepState, FanCurve, FanCurveStep, FanSensitivity, FanState, GpuMode, GpuTelemetry,
+    LightEffect, LightState, MachineInfo, PerformanceMode, PowerLimits, PowerState, SystemStatus,
+    TelemetrySnapshot, ThermalState,
 };
-use yl16x_proto::{
+use xptera_proto::{
     AcpimethodKind, DeviceCommand, DoMethodCommand, DoMethodPacket, KeyboardCommand, LightFrame,
     LightInfo, MemIoPacket, SmiPacket, EC_PORT_INDEX, EC_PORT_MAILBOX, LIGHT_INTERFACE_NUMBER,
     LIGHT_PRODUCT_ID, LIGHT_VENDOR_ID,
 };
 
+use crate::cpu::CpuMonitor;
 use crate::nvml::NvmlSession;
 use crate::wmi::{AcpiMethod, FAIL};
 
@@ -106,6 +107,7 @@ unsafe impl Send for SendHidApi {}
 
 pub struct WindowsBackend {
     inner: Mutex<AcpiMethod>,
+    cpu: CpuMonitor,
     nvml: NvmlSession,
     cached_cpu_max_rpm: AtomicU16,
     cached_gpu_max_rpm: AtomicU16,
@@ -129,6 +131,7 @@ impl WindowsBackend {
         let _ = Self::do_method_locked(&method, DoMethodCommand::EnableModeEvent);
         Ok(Self {
             inner: Mutex::new(method),
+            cpu: CpuMonitor::new(),
             nvml: NvmlSession::new(),
             cached_cpu_max_rpm: AtomicU16::new(0),
             cached_gpu_max_rpm: AtomicU16::new(0),
@@ -511,7 +514,7 @@ impl WindowsBackend {
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))?;
-        Some(base.join("YiLong16X").join("light_prefs.json"))
+        Some(base.join("XPtera").join("light_prefs.json"))
     }
 
     fn load_light_prefs() -> PersistedLightPrefs {
@@ -1049,6 +1052,10 @@ impl Backend for WindowsBackend {
         Ok(self.nvml.query())
     }
 
+    fn cpu_telemetry(&self) -> CoreResult<CpuTelemetry> {
+        Ok(self.cpu.query())
+    }
+
     fn telemetry(&self) -> CoreResult<TelemetrySnapshot> {
         self.telemetry_with_options(true)
     }
@@ -1097,6 +1104,7 @@ impl Backend for WindowsBackend {
                 dgpu,
             )
         };
+        let cpu_telemetry = self.cpu.query();
         let gpu_telemetry = if dgpu_online && include_gpu_detail {
             self.nvml.query()
         } else {
@@ -1108,6 +1116,7 @@ impl Backend for WindowsBackend {
             power_state,
             performance_mode,
             quick_cool,
+            cpu_telemetry,
             gpu_telemetry,
         })
     }
@@ -1241,6 +1250,7 @@ impl Backend for WindowsBackend {
         };
 
         let light_state = self.light_state().unwrap_or_default();
+        let cpu_telemetry = self.cpu.query();
         let gpu_telemetry = if machine_info.dgpu_online {
             self.nvml.query()
         } else {
@@ -1263,6 +1273,7 @@ impl Backend for WindowsBackend {
             fan_curve,
             fan_sensitivity,
             ec_sleep,
+            cpu_telemetry,
             gpu_telemetry,
         })
     }

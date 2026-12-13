@@ -255,7 +255,7 @@ impl ModeEventWatcher {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
         let join = thread::Builder::new()
-            .name("yl16x-mode-wmi".into())
+            .name("xptera-mode-wmi".into())
             .spawn(move || {
                 init_thread();
                 init_security();

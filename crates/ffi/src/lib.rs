@@ -1,30 +1,30 @@
-//! Native C-ABI dynamic library (`yl16x_ffi.dll` / `libyl16x_ffi.so`)
+//! Native C-ABI dynamic library (`xptera_ffi.dll` / `libxptera_ffi.so`)
 //! for zero-process-overhead in-process hardware control from Qt 6 / C++.
 
 mod numlock;
 mod tray;
 
-use numlock::{NumLockCallback, Yl16xNumLockWatcher};
+use numlock::{NumLockCallback, XPteraNumLockWatcher};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
-use tray::{TrayCallback, Yl16xTrayHandle};
-use yl16x_core::{
+use tray::{TrayCallback, XPteraTrayHandle};
+use xptera_core::{
     Backend, BatteryHealthMode, CoreError, CoreResult, EcSleepState, FanCurve, FanCurveStep,
     FanSensitivity, GpuMode, LightEffect, LightState, PerformanceMode, PowerLimits,
 };
 
-pub struct Yl16xHandle {
+pub struct XPteraHandle {
     backend: Box<dyn Backend>,
 }
 
 fn open_backend() -> CoreResult<Box<dyn Backend>> {
     #[cfg(target_os = "windows")]
     {
-        Ok(Box::new(yl16x_backend_windows::WindowsBackend::open()?))
+        Ok(Box::new(xptera_backend_windows::WindowsBackend::open()?))
     }
     #[cfg(target_os = "linux")]
     {
-        Ok(Box::new(yl16x_backend_linux::LinuxBackend::open()?))
+        Ok(Box::new(xptera_backend_linux::LinuxBackend::open()?))
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
@@ -69,17 +69,17 @@ unsafe fn handle_result(res: CoreResult<()>, err_out: *mut *mut c_char) -> i32 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_free_string(ptr: *mut c_char) {
+pub unsafe extern "C" fn xptera_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
         let _ = CString::from_raw(ptr);
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_open(err_out: *mut *mut c_char) -> *mut Yl16xHandle {
+pub unsafe extern "C" fn xptera_open(err_out: *mut *mut c_char) -> *mut XPteraHandle {
     clear_out(err_out);
     match open_backend() {
-        Ok(backend) => Box::into_raw(Box::new(Yl16xHandle { backend })),
+        Ok(backend) => Box::into_raw(Box::new(XPteraHandle { backend })),
         Err(err) => {
             write_err(err_out, &err.to_string());
             ptr::null_mut()
@@ -88,15 +88,15 @@ pub unsafe extern "C" fn yl16x_open(err_out: *mut *mut c_char) -> *mut Yl16xHand
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_close(handle: *mut Yl16xHandle) {
+pub unsafe extern "C" fn xptera_close(handle: *mut XPteraHandle) {
     if !handle.is_null() {
         let _ = Box::from_raw(handle);
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_status_json(
-    handle: *mut Yl16xHandle,
+pub unsafe extern "C" fn xptera_status_json(
+    handle: *mut XPteraHandle,
     json_out: *mut *mut c_char,
     err_out: *mut *mut c_char,
 ) -> i32 {
@@ -126,7 +126,7 @@ pub unsafe extern "C" fn yl16x_status_json(
 }
 
 #[repr(C)]
-pub struct Yl16xTelemetryRaw {
+pub struct XPteraTelemetryRaw {
     pub performance_mode_code: u8,
     pub quick_cool: u8,
     pub cpu_temperature: u8,
@@ -135,20 +135,25 @@ pub struct Yl16xTelemetryRaw {
     pub ac_online: u8,
     pub gpu_available: u8,
     pub gpu_utilization: u8,
+    pub cpu_utilization: u8,
+    pub cpu_power_available: u8,
     pub cpu_rpm: u16,
     pub gpu_rpm: u16,
     pub cpu_max_rpm: u16,
     pub gpu_max_rpm: u16,
+    pub _reserved_pad: u16,
+    pub cpu_clock_mhz: u32,
     pub gpu_core_clock_mhz: u32,
     pub gpu_mem_clock_mhz: u32,
+    pub cpu_power_watts: f32,
     pub gpu_power_watts: f32,
     pub gpu_power_limit_watts: f32,
     pub gpu_name: [c_char; 96],
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_poll_mode_fast(
-    handle: *mut Yl16xHandle,
+pub unsafe extern "C" fn xptera_poll_mode_fast(
+    handle: *mut XPteraHandle,
     mode_code_out: *mut u8,
     quick_cool_out: *mut u8,
 ) -> i32 {
@@ -169,10 +174,10 @@ pub unsafe extern "C" fn yl16x_poll_mode_fast(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_telemetry_raw(
-    handle: *mut Yl16xHandle,
+pub unsafe extern "C" fn xptera_telemetry_raw(
+    handle: *mut XPteraHandle,
     include_gpu_detail: bool,
-    out: *mut Yl16xTelemetryRaw,
+    out: *mut XPteraTelemetryRaw,
     err_out: *mut *mut c_char,
 ) -> i32 {
     clear_out(err_out);
@@ -186,7 +191,7 @@ pub unsafe extern "C" fn yl16x_telemetry_raw(
     }
     match h.backend.telemetry_with_options(include_gpu_detail) {
         Ok(t) => {
-            let mut raw = Yl16xTelemetryRaw {
+            let mut raw = XPteraTelemetryRaw {
                 performance_mode_code: t.performance_mode.code(),
                 quick_cool: u8::from(t.quick_cool),
                 cpu_temperature: t.thermal_state.cpu_temperature,
@@ -195,12 +200,17 @@ pub unsafe extern "C" fn yl16x_telemetry_raw(
                 ac_online: u8::from(t.power_state.ac_online),
                 gpu_available: u8::from(t.gpu_telemetry.available),
                 gpu_utilization: t.gpu_telemetry.utilization_percent.min(255) as u8,
+                cpu_utilization: t.cpu_telemetry.utilization_percent,
+                cpu_power_available: u8::from(t.cpu_telemetry.power_available),
                 cpu_rpm: t.fan_state.cpu_rpm,
                 gpu_rpm: t.fan_state.gpu_rpm,
                 cpu_max_rpm: t.fan_state.cpu_max_rpm,
                 gpu_max_rpm: t.fan_state.gpu_max_rpm,
+                _reserved_pad: 0,
+                cpu_clock_mhz: t.cpu_telemetry.clock_mhz,
                 gpu_core_clock_mhz: t.gpu_telemetry.graphics_clock_mhz,
                 gpu_mem_clock_mhz: t.gpu_telemetry.memory_clock_mhz,
+                cpu_power_watts: t.cpu_telemetry.power_watts,
                 gpu_power_watts: t.gpu_telemetry.power_watts,
                 gpu_power_limit_watts: t.gpu_telemetry.power_limit_watts,
                 gpu_name: [0; 96],
@@ -221,8 +231,8 @@ pub unsafe extern "C" fn yl16x_telemetry_raw(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_telemetry_json(
-    handle: *mut Yl16xHandle,
+pub unsafe extern "C" fn xptera_telemetry_json(
+    handle: *mut XPteraHandle,
     json_out: *mut *mut c_char,
     err_out: *mut *mut c_char,
 ) -> i32 {
@@ -252,8 +262,8 @@ pub unsafe extern "C" fn yl16x_telemetry_json(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_set_mode(
-    handle: *mut Yl16xHandle,
+pub unsafe extern "C" fn xptera_set_mode(
+    handle: *mut XPteraHandle,
     mode: *const c_char,
     err_out: *mut *mut c_char,
 ) -> i32 {
@@ -274,8 +284,8 @@ pub unsafe extern "C" fn yl16x_set_mode(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_set_quick_cool(
-    handle: *mut Yl16xHandle,
+pub unsafe extern "C" fn xptera_set_quick_cool(
+    handle: *mut XPteraHandle,
     enabled: bool,
     err_out: *mut *mut c_char,
 ) -> i32 {
@@ -287,8 +297,8 @@ pub unsafe extern "C" fn yl16x_set_quick_cool(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_set_power_limits(
-    handle: *mut Yl16xHandle,
+pub unsafe extern "C" fn xptera_set_power_limits(
+    handle: *mut XPteraHandle,
     spl: u8,
     sppt: u8,
     fppt: u8,
@@ -313,8 +323,8 @@ pub unsafe extern "C" fn yl16x_set_power_limits(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_set_battery_health(
-    handle: *mut Yl16xHandle,
+pub unsafe extern "C" fn xptera_set_battery_health(
+    handle: *mut XPteraHandle,
     mode: *const c_char,
     err_out: *mut *mut c_char,
 ) -> i32 {
@@ -332,8 +342,8 @@ pub unsafe extern "C" fn yl16x_set_battery_health(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_set_light(
-    handle: *mut Yl16xHandle,
+pub unsafe extern "C" fn xptera_set_light(
+    handle: *mut XPteraHandle,
     enabled: bool,
     brightness: u8,
     red: u8,
@@ -383,8 +393,8 @@ pub unsafe extern "C" fn yl16x_set_light(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_reset_light(
-    handle: *mut Yl16xHandle,
+pub unsafe extern "C" fn xptera_reset_light(
+    handle: *mut XPteraHandle,
     err_out: *mut *mut c_char,
 ) -> i32 {
     let Some(h) = handle.as_ref() else {
@@ -395,8 +405,8 @@ pub unsafe extern "C" fn yl16x_reset_light(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_set_light_sleep(
-    handle: *mut Yl16xHandle,
+pub unsafe extern "C" fn xptera_set_light_sleep(
+    handle: *mut XPteraHandle,
     seconds: u16,
     err_out: *mut *mut c_char,
 ) -> i32 {
@@ -408,8 +418,8 @@ pub unsafe extern "C" fn yl16x_set_light_sleep(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_set_usb_charging(
-    handle: *mut Yl16xHandle,
+pub unsafe extern "C" fn xptera_set_usb_charging(
+    handle: *mut XPteraHandle,
     enabled: bool,
     err_out: *mut *mut c_char,
 ) -> i32 {
@@ -421,8 +431,8 @@ pub unsafe extern "C" fn yl16x_set_usb_charging(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_set_win_key_lock(
-    handle: *mut Yl16xHandle,
+pub unsafe extern "C" fn xptera_set_win_key_lock(
+    handle: *mut XPteraHandle,
     enabled: bool,
     err_out: *mut *mut c_char,
 ) -> i32 {
@@ -434,8 +444,8 @@ pub unsafe extern "C" fn yl16x_set_win_key_lock(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_set_fn_key_lock(
-    handle: *mut Yl16xHandle,
+pub unsafe extern "C" fn xptera_set_fn_key_lock(
+    handle: *mut XPteraHandle,
     enabled: bool,
     err_out: *mut *mut c_char,
 ) -> i32 {
@@ -447,8 +457,8 @@ pub unsafe extern "C" fn yl16x_set_fn_key_lock(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_set_auto_power_on(
-    handle: *mut Yl16xHandle,
+pub unsafe extern "C" fn xptera_set_auto_power_on(
+    handle: *mut XPteraHandle,
     enabled: bool,
     err_out: *mut *mut c_char,
 ) -> i32 {
@@ -460,8 +470,8 @@ pub unsafe extern "C" fn yl16x_set_auto_power_on(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_set_fan_curve(
-    handle: *mut Yl16xHandle,
+pub unsafe extern "C" fn xptera_set_fan_curve(
+    handle: *mut XPteraHandle,
     bytes90: *const u8,
     len: usize,
     err_out: *mut *mut c_char,
@@ -497,8 +507,8 @@ pub unsafe extern "C" fn yl16x_set_fan_curve(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_set_fan_sensitivity(
-    handle: *mut Yl16xHandle,
+pub unsafe extern "C" fn xptera_set_fan_sensitivity(
+    handle: *mut XPteraHandle,
     mode: *const c_char,
     err_out: *mut *mut c_char,
 ) -> i32 {
@@ -516,8 +526,8 @@ pub unsafe extern "C" fn yl16x_set_fan_sensitivity(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_set_ec_sleep(
-    handle: *mut Yl16xHandle,
+pub unsafe extern "C" fn xptera_set_ec_sleep(
+    handle: *mut XPteraHandle,
     enabled: bool,
     days: u8,
     err_out: *mut *mut c_char,
@@ -533,8 +543,8 @@ pub unsafe extern "C" fn yl16x_set_ec_sleep(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_set_gpu_mode(
-    handle: *mut Yl16xHandle,
+pub unsafe extern "C" fn xptera_set_gpu_mode(
+    handle: *mut XPteraHandle,
     mode: *const c_char,
     err_out: *mut *mut c_char,
 ) -> i32 {
@@ -552,30 +562,30 @@ pub unsafe extern "C" fn yl16x_set_gpu_mode(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_tray_create(
+pub unsafe extern "C" fn xptera_tray_create(
     rgba_ptr: *const u8,
     width: u32,
     height: u32,
     callback: Option<TrayCallback>,
     user_data: *mut c_void,
-) -> *mut Yl16xTrayHandle {
+) -> *mut XPteraTrayHandle {
     tray::create_tray(rgba_ptr, width, height, callback, user_data)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_tray_destroy(handle: *mut Yl16xTrayHandle) {
+pub unsafe extern "C" fn xptera_tray_destroy(handle: *mut XPteraTrayHandle) {
     tray::destroy_tray(handle);
 }
 
 pub type ModeEventCallback = extern "C" fn(pmode: u32, user_data: *mut c_void);
 
 #[cfg(target_os = "windows")]
-pub struct Yl16xModeWatcher {
-    _watcher: yl16x_backend_windows::wmi::ModeEventWatcher,
+pub struct XPteraModeWatcher {
+    _watcher: xptera_backend_windows::wmi::ModeEventWatcher,
 }
 
 #[cfg(not(target_os = "windows"))]
-pub struct Yl16xModeWatcher;
+pub struct XPteraModeWatcher;
 
 #[cfg(target_os = "windows")]
 #[derive(Clone, Copy)]
@@ -589,20 +599,20 @@ impl SendUserData {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_mode_watcher_start(
+pub unsafe extern "C" fn xptera_mode_watcher_start(
     callback: Option<ModeEventCallback>,
     user_data: *mut c_void,
-) -> *mut Yl16xModeWatcher {
+) -> *mut XPteraModeWatcher {
     #[cfg(target_os = "windows")]
     {
         let Some(cb) = callback else {
             return ptr::null_mut();
         };
         let ud = SendUserData(user_data as usize);
-        let watcher = yl16x_backend_windows::wmi::ModeEventWatcher::start(move |pmode| {
+        let watcher = xptera_backend_windows::wmi::ModeEventWatcher::start(move |pmode| {
             cb(pmode, ud.as_ptr());
         });
-        Box::into_raw(Box::new(Yl16xModeWatcher { _watcher: watcher }))
+        Box::into_raw(Box::new(XPteraModeWatcher { _watcher: watcher }))
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -612,21 +622,21 @@ pub unsafe extern "C" fn yl16x_mode_watcher_start(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_mode_watcher_stop(handle: *mut Yl16xModeWatcher) {
+pub unsafe extern "C" fn xptera_mode_watcher_stop(handle: *mut XPteraModeWatcher) {
     if !handle.is_null() {
         let _ = Box::from_raw(handle);
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_numlock_watcher_start(
+pub unsafe extern "C" fn xptera_numlock_watcher_start(
     callback: Option<NumLockCallback>,
     user_data: *mut c_void,
-) -> *mut Yl16xNumLockWatcher {
+) -> *mut XPteraNumLockWatcher {
     numlock::start(callback, user_data)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yl16x_numlock_watcher_stop(handle: *mut Yl16xNumLockWatcher) {
+pub unsafe extern "C" fn xptera_numlock_watcher_stop(handle: *mut XPteraNumLockWatcher) {
     numlock::stop(handle);
 }

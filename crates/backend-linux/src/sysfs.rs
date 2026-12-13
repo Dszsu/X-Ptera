@@ -1,13 +1,15 @@
-//! Sysfs bridge for `yl16x_wmi` kernel module + native Linux `power_supply` and CPUID readers.
+//! Sysfs bridge for `xptera_wmi` kernel module + native Linux `power_supply` and CPUID readers.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use yl16x_core::{CoreError, CoreResult, PowerState};
+use xptera_core::{CoreError, CoreResult, PowerState};
 
 const WMI_GUID_LOWER: &str = "3161c7c3-489f-4074-82ae-538101cce1c2";
 
 pub fn find_wmi_sysfs_dir() -> CoreResult<PathBuf> {
-    if let Ok(override_dir) = std::env::var("YL16X_SYSFS") {
+    if let Ok(override_dir) = std::env::var("XPTERA_SYSFS")
+        .or_else(|_| std::env::var("YL16X_SYSFS"))
+    {
         let p = PathBuf::from(override_dir);
         if p.join("telemetry").exists() {
             return Ok(p);
@@ -15,6 +17,7 @@ pub fn find_wmi_sysfs_dir() -> CoreResult<PathBuf> {
     }
 
     for base in [
+        "/sys/bus/wmi/drivers/xptera-wmi",
         "/sys/bus/wmi/drivers/yl16x-wmi",
         "/sys/bus/wmi/devices",
     ] {
@@ -35,7 +38,7 @@ pub fn find_wmi_sysfs_dir() -> CoreResult<PathBuf> {
     }
 
     Err(CoreError::Hardware(
-        "未检测到 yl16x_wmi 内核驱动 (请确认已安装 yl16x-wmi-dkms 并执行 sudo modprobe yl16x_wmi)"
+        "未检测到 xptera_wmi 内核驱动 (请确认已安装 xptera-wmi-dkms 并执行 sudo modprobe xptera_wmi)"
             .into(),
     ))
 }

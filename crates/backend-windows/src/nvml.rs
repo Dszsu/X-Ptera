@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use windows::core::{s, w, PCWSTR};
 use windows::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use yl16x_core::GpuTelemetry;
+use xptera_core::GpuTelemetry;
 
 const NVML_SUCCESS: u32 = 0;
 const NVML_TEMPERATURE_GPU: c_uint = 0;

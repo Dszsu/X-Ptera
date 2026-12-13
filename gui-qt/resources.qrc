@@ -1,5 +1,0 @@
-<RCC>
-  <qresource prefix="/fonts">
-    <file>resources/fonts/FontAwesomeSolid.otf</file>
-  </qresource>
-</RCC>

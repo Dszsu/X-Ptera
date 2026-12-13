@@ -1,13 +1,13 @@
 [package]
-name = "yl16x-backend-linux"
+name = "xptera-backend-linux"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
-yl16x-core = { path = "../core" }
-yl16x-proto = { path = "../proto" }
+xptera-core = { path = "../core" }
+xptera-proto = { path = "../proto" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

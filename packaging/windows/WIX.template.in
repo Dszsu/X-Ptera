@@ -47,7 +47,7 @@
 
         <FeatureRef Id="ProductFeature"/>
 
-        <UIRef Id="WixUI_YL16X_InstallDir" />
+        <UIRef Id="WixUI_XPtera_InstallDir" />
         <UIRef Id="WixUI_ErrorProgressText" />
 
         <?include "properties.wxi"?>

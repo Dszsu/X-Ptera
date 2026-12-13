@@ -1,4 +1,4 @@
-use yl16x_proto::{
+use xptera_proto::{
     DeviceCommand, DoMethodCommand, DoMethodPacket, FanTable, KeyboardCommand, LightFrame,
     LightInfo, MemIoPacket, SmiPacket,
 };

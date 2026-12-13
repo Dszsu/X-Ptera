@@ -5,8 +5,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use yl16x_core::{CoreError, CoreResult};
-use yl16x_proto::{
+use xptera_core::{CoreError, CoreResult};
+use xptera_proto::{
     DeviceCommand, LightFrame, LightInfo, LIGHT_FRAME_LEN, LIGHT_INTERFACE_NUMBER,
     LIGHT_PRODUCT_ID, LIGHT_VENDOR_ID,
 };
@@ -81,7 +81,7 @@ pub fn open_hidraw() -> CoreResult<File> {
         .open(&dev_path)
         .map_err(|err| {
             CoreError::Hardware(format!(
-                "failed to open {} ({err}); ensure udev rule 70-yl16x.rules (or yl16x-wmi-dkms) is installed",
+                "failed to open {} ({err}); ensure udev rule 70-xptera.rules (or xptera-wmi-dkms) is installed",
                 dev_path.display()
             ))
         })

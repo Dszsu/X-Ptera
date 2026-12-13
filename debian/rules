@@ -3,13 +3,13 @@
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 
 %:
-	dh $@ --buildsystem=cmake+ninja --sourcedirectory=gui-qt
+	dh $@ --buildsystem=cmake+ninja --sourcedirectory=gui
 
 override_dh_auto_configure:
 	dh_auto_configure -- -DCMAKE_BUILD_TYPE=Release
 
 override_dh_auto_build:
-	cargo build --release --locked -p yl16x-ffi -p yl16x-cli
+	cargo build --release --locked -p xptera-ffi -p xptera-cli
 	dh_auto_build
 
 override_dh_auto_clean:
@@ -17,7 +17,7 @@ override_dh_auto_clean:
 	dh_auto_clean
 
 override_dh_auto_test:
-	cargo test --locked -p yl16x-proto -p yl16x-core
+	cargo test --locked -p xptera-proto -p xptera-core
 
 override_dh_dkms:
-	dh_dkms -V 0.1.0
+	dh_dkms -V 0.2.0

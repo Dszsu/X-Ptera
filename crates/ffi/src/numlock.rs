@@ -211,7 +211,7 @@ mod imp {
         }
     }
 
-    pub struct Yl16xNumLockWatcher {
+    pub struct XPteraNumLockWatcher {
         hwnd: AtomicIsize,
         join: Option<JoinHandle<()>>,
     }
@@ -219,7 +219,7 @@ mod imp {
     pub fn start(
         callback: Option<NumLockCallback>,
         user_data: *mut c_void,
-    ) -> *mut Yl16xNumLockWatcher {
+    ) -> *mut XPteraNumLockWatcher {
         let Some(cb) = callback else {
             return ptr::null_mut();
         };
@@ -227,10 +227,10 @@ mod imp {
         let (tx, rx) = mpsc::channel::<isize>();
 
         let join = thread::Builder::new()
-            .name("yl16x-numlock".into())
+            .name("xptera-numlock".into())
             .spawn(move || unsafe {
                 let hinst = GetModuleHandleW(ptr::null());
-                let cls_name: Vec<u16> = "YL16X_NumLockRawInputClass\0".encode_utf16().collect();
+                let cls_name: Vec<u16> = "XPTERA_NumLockRawInputClass\0".encode_utf16().collect();
                 let wc = WndClassExW {
                     cb_size: std::mem::size_of::<WndClassExW>() as u32,
                     style: 0,
@@ -313,13 +313,13 @@ mod imp {
             return ptr::null_mut();
         }
 
-        Box::into_raw(Box::new(Yl16xNumLockWatcher {
+        Box::into_raw(Box::new(XPteraNumLockWatcher {
             hwnd: AtomicIsize::new(hwnd),
             join,
         }))
     }
 
-    pub unsafe fn stop(handle: *mut Yl16xNumLockWatcher) {
+    pub unsafe fn stop(handle: *mut XPteraNumLockWatcher) {
         if handle.is_null() {
             return;
         }
@@ -365,7 +365,7 @@ mod imp {
         Some(raw.trim() != "0")
     }
 
-    pub struct Yl16xNumLockWatcher {
+    pub struct XPteraNumLockWatcher {
         stop: Arc<AtomicBool>,
         join: Option<JoinHandle<()>>,
     }
@@ -373,7 +373,7 @@ mod imp {
     pub fn start(
         callback: Option<NumLockCallback>,
         user_data: *mut c_void,
-    ) -> *mut Yl16xNumLockWatcher {
+    ) -> *mut XPteraNumLockWatcher {
         let Some(cb) = callback else {
             return ptr::null_mut();
         };
@@ -382,7 +382,7 @@ mod imp {
         let stop_flag = Arc::clone(&stop);
 
         let join = thread::Builder::new()
-            .name("yl16x-numlock".into())
+            .name("xptera-numlock".into())
             .spawn(move || {
                 let mut led_path = find_numlock_led();
                 let mut last_state = led_path.as_ref().and_then(read_led);
@@ -416,10 +416,10 @@ mod imp {
             })
             .ok();
 
-        Box::into_raw(Box::new(Yl16xNumLockWatcher { stop, join }))
+        Box::into_raw(Box::new(XPteraNumLockWatcher { stop, join }))
     }
 
-    pub unsafe fn stop(handle: *mut Yl16xNumLockWatcher) {
+    pub unsafe fn stop(handle: *mut XPteraNumLockWatcher) {
         if handle.is_null() {
             return;
         }
@@ -437,16 +437,16 @@ mod imp {
     use std::ffi::c_void;
     use std::ptr;
 
-    pub struct Yl16xNumLockWatcher;
+    pub struct XPteraNumLockWatcher;
 
     pub fn start(
         _callback: Option<NumLockCallback>,
         _user_data: *mut c_void,
-    ) -> *mut Yl16xNumLockWatcher {
+    ) -> *mut XPteraNumLockWatcher {
         ptr::null_mut()
     }
 
-    pub unsafe fn stop(_handle: *mut Yl16xNumLockWatcher) {}
+    pub unsafe fn stop(_handle: *mut XPteraNumLockWatcher) {}
 }
 
-pub use imp::{start, stop, Yl16xNumLockWatcher};
+pub use imp::{start, stop, XPteraNumLockWatcher};

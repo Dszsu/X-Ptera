@@ -1,5 +1,6 @@
 #![cfg(target_os = "linux")]
 
+mod cpu;
 mod hid;
 mod nvml;
 mod sysfs;
@@ -7,14 +8,15 @@ mod sysfs;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
-use yl16x_core::{
-    Backend, BatteryHealthMode, CapabilityReport, CoreError, CoreResult, EcSleepState, FanCurve,
-    FanCurveStep, FanSensitivity, FanState, GpuMode, GpuTelemetry, LightEffect, LightState,
-    MachineInfo, PerformanceMode, PowerLimits, PowerState, SystemStatus, TelemetrySnapshot,
-    ThermalState,
+use xptera_core::{
+    Backend, BatteryHealthMode, CapabilityReport, CoreError, CoreResult, CpuTelemetry,
+    EcSleepState, FanCurve, FanCurveStep, FanSensitivity, FanState, GpuMode, GpuTelemetry,
+    LightEffect, LightState, MachineInfo, PerformanceMode, PowerLimits, PowerState, SystemStatus,
+    TelemetrySnapshot, ThermalState,
 };
-use yl16x_proto::{DeviceCommand, KeyboardCommand, LightFrame};
+use xptera_proto::{DeviceCommand, KeyboardCommand, LightFrame};
 
+use crate::cpu::CpuMonitor;
 use crate::nvml::NvmlSession;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -45,6 +47,7 @@ impl Default for PersistedLightPrefs {
 pub struct LinuxBackend {
     wmi_dir: PathBuf,
     cpu_name: Option<String>,
+    cpu: CpuMonitor,
     nvml: NvmlSession,
 }
 
@@ -66,6 +69,7 @@ impl LinuxBackend {
         Ok(Self {
             wmi_dir,
             cpu_name: sysfs::read_cpu_brand_string(),
+            cpu: CpuMonitor::new(),
             nvml: NvmlSession::new(),
         })
     }
@@ -73,12 +77,12 @@ impl LinuxBackend {
     fn prefs_path() -> Option<PathBuf> {
         if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
             if !xdg.is_empty() {
-                return Some(PathBuf::from(xdg).join("yl16x").join("light_prefs.json"));
+                return Some(PathBuf::from(xdg).join("xptera").join("light_prefs.json"));
             }
         }
         std::env::var_os("HOME")
             .map(PathBuf::from)
-            .map(|h| h.join(".config").join("yl16x").join("light_prefs.json"))
+            .map(|h| h.join(".config").join("xptera").join("light_prefs.json"))
     }
 
     fn load_light_prefs() -> PersistedLightPrefs {
@@ -133,7 +137,7 @@ impl LinuxBackend {
 
 impl Backend for LinuxBackend {
     fn id(&self) -> &'static str {
-        "linux-yl16x-wmi"
+        "linux-xptera-wmi"
     }
 
     fn capabilities(&self) -> CapabilityReport {
@@ -529,6 +533,10 @@ impl Backend for LinuxBackend {
         Ok(())
     }
 
+    fn cpu_telemetry(&self) -> CoreResult<CpuTelemetry> {
+        Ok(self.cpu.query())
+    }
+
     fn gpu_telemetry(&self) -> CoreResult<GpuTelemetry> {
         let t = self.read_raw_telemetry()?;
         if !t.dgpu_online {
@@ -545,6 +553,7 @@ impl Backend for LinuxBackend {
         let t = self.read_raw_telemetry()?;
         let performance_mode = PerformanceMode::from_code(t.mode_code)
             .unwrap_or(PerformanceMode::Balanced);
+        let cpu_telemetry = self.cpu.query();
         let gpu_telemetry = if t.dgpu_online && include_gpu_detail {
             self.nvml.query()
         } else {
@@ -564,6 +573,7 @@ impl Backend for LinuxBackend {
             power_state: sysfs::read_linux_power_state(),
             performance_mode,
             quick_cool: t.quick_cool,
+            cpu_telemetry,
             gpu_telemetry,
         })
     }
@@ -573,6 +583,7 @@ impl Backend for LinuxBackend {
         let t = self.read_raw_telemetry()?;
         let performance_mode = PerformanceMode::from_code(t.mode_code)
             .unwrap_or(PerformanceMode::Balanced);
+        let cpu_telemetry = self.cpu.query();
         let gpu_telemetry = if machine_info.dgpu_online || t.dgpu_online {
             self.nvml.query()
         } else {
@@ -605,6 +616,7 @@ impl Backend for LinuxBackend {
                 enabled: false,
                 days: 3,
             }),
+            cpu_telemetry,
             gpu_telemetry,
         })
     }

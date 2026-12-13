@@ -1,6 +1,6 @@
-yilong16x-control-center (0.2.0-1) resolute; urgency=medium
+x-ptera (0.2.0-1) resolute; urgency=medium
 
-  * Initial Ubuntu 26.04 (Linux 7.0+) release with DKMS WMI driver, Rust FFI backend,
-    hidraw RGB control, NVML telemetry, and Qt 6 Material Design 3 GUI.
+  * Rebranded to X-Ptera (XPtera) with unified directory structure, single-instance
+    guard, minimalist OSD overlays, and cross-platform tray & memory optimizations.
 
- -- YiLong 16X Open Source Contributors <dev@yilong16x.local>  Thu, 10 Dec 2026 15:55:00 +0800
+ -- X-Ptera Contributors <dev@xptera.local>  Sun, 13 Dec 2026 18:15:00 +0800

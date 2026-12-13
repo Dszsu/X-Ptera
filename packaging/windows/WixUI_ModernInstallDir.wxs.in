@@ -1,26 +1,26 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
     <Fragment>
-        <!-- Embedded zero-dependency Win32 DLL providing modern Windows Explorer IFileOpenDialog -->
-        <Binary Id="YL16X_BrowseCA_Dll" SourceFile="@YL16X_WIX_BROWSE_DLL@" />
+        <!-- Embedded zero-dependency Win32 DLL providing modern Explorer folder picker & graceful close -->
+        <Binary Id="XPTERA_CA_Dll" SourceFile="@XPTERA_WIX_CA_DLL@" />
 
-        <CustomAction Id="YL16X_BrowseInstallDir"
-                      BinaryRef="YL16X_BrowseCA_Dll"
+        <CustomAction Id="XPTERA_BrowseInstallDir"
+                      BinaryRef="XPTERA_CA_Dll"
                       DllEntry="BrowseInstallDir"
                       Execute="immediate"
                       Return="ignore" />
 
-        <CustomAction Id="YL16X_CloseRunningApp"
-                      BinaryRef="YL16X_BrowseCA_Dll"
+        <CustomAction Id="XPTERA_CloseRunningApp"
+                      BinaryRef="XPTERA_CA_Dll"
                       DllEntry="CloseRunningApp"
                       Execute="immediate"
                       Return="ignore" />
 
         <InstallExecuteSequence>
-            <Custom Action="YL16X_CloseRunningApp" Before="InstallValidate" />
+            <Custom Action="XPTERA_CloseRunningApp" Before="InstallValidate" />
         </InstallExecuteSequence>
 
-        <UI Id="WixUI_YL16X_InstallDir">
+        <UI Id="WixUI_XPtera_InstallDir">
             <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
             <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
             <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
@@ -60,9 +60,9 @@
             <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID=&quot;1&quot;" Order="4" />
 
             <!-- Replace legacy MSI BrowseDlg with modern Windows File Explorer folder picker -->
-            <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Event="DoAction" Value="YL16X_BrowseInstallDir" Order="1" />
-            <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Property="INSTALL_ROOT" Value="[YL16X_PICKED_DIR]" Condition="YL16X_PICKED_DIR" Order="2" />
-            <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Event="SetTargetPath" Value="[WIXUI_INSTALLDIR]" Condition="YL16X_PICKED_DIR" Order="3" />
+            <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Event="DoAction" Value="XPTERA_BrowseInstallDir" Order="1" />
+            <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Property="INSTALL_ROOT" Value="[XPTERA_PICKED_DIR]" Condition="XPTERA_PICKED_DIR" Order="2" />
+            <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Event="SetTargetPath" Value="[WIXUI_INSTALLDIR]" Condition="XPTERA_PICKED_DIR" Order="3" />
 
             <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg" Order="1" Condition="NOT Installed" />
             <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2" Condition="Installed AND PATCH" />

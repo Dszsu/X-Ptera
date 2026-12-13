@@ -1,3 +1,0 @@
-kernel/yl16x-wmi/yl16x_wmi.c usr/src/yl16x-wmi-0.1.0/
-kernel/yl16x-wmi/Makefile usr/src/yl16x-wmi-0.1.0/
-linux/modules-load/yl16x-wmi.conf etc/modules-load.d/

@@ -1,0 +1,7 @@
+PACKAGE_NAME="xptera-wmi"
+PACKAGE_VERSION="#MODULE_VERSION#"
+BUILT_MODULE_NAME[0]="xptera_wmi"
+DEST_MODULE_LOCATION[0]="/updates/dkms"
+AUTOINSTALL="yes"
+MAKE[0]="make KVER=${kernelver}"
+CLEAN="make clean"

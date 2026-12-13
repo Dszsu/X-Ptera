@@ -197,6 +197,25 @@ pub struct FanState {
     pub gpu_max_rpm: u16,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct CpuTelemetry {
+    pub utilization_percent: u8,
+    pub power_available: bool,
+    pub power_watts: f32,
+    pub clock_mhz: u32,
+}
+
+impl Default for CpuTelemetry {
+    fn default() -> Self {
+        Self {
+            utilization_percent: 0,
+            power_available: false,
+            power_watts: 0.0,
+            clock_mhz: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct GpuTelemetry {
     pub available: bool,
@@ -432,6 +451,7 @@ pub struct TelemetrySnapshot {
     pub power_state: PowerState,
     pub performance_mode: PerformanceMode,
     pub quick_cool: bool,
+    pub cpu_telemetry: CpuTelemetry,
     pub gpu_telemetry: GpuTelemetry,
 }
 
@@ -452,6 +472,7 @@ pub struct SystemStatus {
     pub fan_curve: FanCurve,
     pub fan_sensitivity: FanSensitivity,
     pub ec_sleep: EcSleepState,
+    pub cpu_telemetry: CpuTelemetry,
     pub gpu_telemetry: GpuTelemetry,
 }
 
@@ -610,6 +631,11 @@ pub trait Backend: Send + Sync {
         Err(CoreError::UnsupportedCapability)
     }
 
+    fn cpu_telemetry(&self) -> CoreResult<CpuTelemetry> {
+        let _ = self;
+        Ok(CpuTelemetry::default())
+    }
+
     fn gpu_telemetry(&self) -> CoreResult<GpuTelemetry> {
         let _ = self;
         Ok(GpuTelemetry::default())
@@ -622,6 +648,7 @@ pub trait Backend: Send + Sync {
             power_state: self.power_state()?,
             performance_mode: self.performance_mode()?,
             quick_cool: self.quick_cool().unwrap_or(false),
+            cpu_telemetry: self.cpu_telemetry().unwrap_or_default(),
             gpu_telemetry: self.gpu_telemetry().unwrap_or_default(),
         })
     }
@@ -651,6 +678,7 @@ pub trait Backend: Send + Sync {
                 enabled: false,
                 days: 3,
             }),
+            cpu_telemetry: self.cpu_telemetry().unwrap_or_default(),
             gpu_telemetry: self.gpu_telemetry().unwrap_or_default(),
         })
     }

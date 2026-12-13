@@ -1,5 +1,5 @@
 # Post-deploy flattening & pruning for Windows MSI/install staging.
-# Moves required Qt DLLs from bin/ to install root (next to YiLong16XGui.exe) and
+# Moves required Qt DLLs from bin/ to install root (next to XPtera.exe) and
 # removes unused Qt DLLs, QML styles, debug tooling, and plugins.
 
 set(_root "${CMAKE_INSTALL_PREFIX}")
@@ -7,7 +7,7 @@ if(NOT EXISTS "${_root}")
     return()
 endif()
 
-# Flatten windeployqt's bin/*.dll into install root next to YiLong16XGui.exe
+# Flatten windeployqt's bin/*.dll into install root next to XPtera.exe
 if(EXISTS "${_root}/bin")
     file(GLOB _bin_dlls "${_root}/bin/*.dll")
     foreach(_dll IN LISTS _bin_dlls)

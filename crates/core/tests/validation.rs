@@ -1,4 +1,4 @@
-use yl16x_core::{
+use xptera_core::{
     BatteryHealthMode, CoreError, EcSleepState, FanSensitivity, GpuMode, PerformanceMode,
     PowerLimits,
 };

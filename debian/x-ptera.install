@@ -1,0 +1,5 @@
+usr/bin/XPtera
+usr/bin/xptera-cli
+usr/lib/*/libxptera_ffi.so
+usr/share/applications/x-ptera.desktop
+usr/share/icons/hicolor/scalable/apps/x-ptera.svg

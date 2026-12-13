@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=X-Ptera
+Name[zh_CN]=X-Ptera（翼龙 16X 控制中心）
+Comment=X-Ptera — 机械革命翼龙 16X 开源硬件控制中心（性能模式、风扇曲线、功耗墙与键盘灯效）
+Exec=XPtera
+Icon=x-ptera
+Terminal=false
+Categories=System;Settings;HardwareSettings;
+Keywords=XPtera;X-Ptera;Mechrevo;YiLong;16X;Fan;RGB;ControlCenter;
+StartupWMClass=x-ptera

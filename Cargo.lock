@@ -1938,61 +1938,61 @@ dependencies = [
 ]
 
 [[package]]
-name = "yl16x-backend-linux"
+name = "xptera-backend-linux"
 version = "0.1.0"
 dependencies = [
  "libc",
  "serde",
  "serde_json",
- "yl16x-core",
- "yl16x-proto",
+ "xptera-core",
+ "xptera-proto",
 ]
 
 [[package]]
-name = "yl16x-backend-windows"
+name = "xptera-backend-windows"
 version = "0.1.0"
 dependencies = [
  "hidapi",
  "serde",
  "serde_json",
  "windows",
- "yl16x-core",
- "yl16x-proto",
+ "xptera-core",
+ "xptera-proto",
 ]
 
 [[package]]
-name = "yl16x-cli"
+name = "xptera-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
  "serde_json",
- "yl16x-backend-linux",
- "yl16x-backend-windows",
- "yl16x-core",
- "yl16x-proto",
+ "xptera-backend-linux",
+ "xptera-backend-windows",
+ "xptera-core",
+ "xptera-proto",
 ]
 
 [[package]]
-name = "yl16x-core"
+name = "xptera-core"
 version = "0.1.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
-name = "yl16x-ffi"
+name = "xptera-ffi"
 version = "0.1.0"
 dependencies = [
  "ksni",
  "serde_json",
  "tray-icon",
- "yl16x-backend-linux",
- "yl16x-backend-windows",
- "yl16x-core",
+ "xptera-backend-linux",
+ "xptera-backend-windows",
+ "xptera-core",
 ]
 
 [[package]]
-name = "yl16x-proto"
+name = "xptera-proto"
 version = "0.1.0"
 
 [[package]]
