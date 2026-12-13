@@ -321,11 +321,11 @@ Controls.ScrollView {
                     Md3RingGauge {
                         Layout.alignment: Qt.AlignHCenter
                         value: Backend.cpuTemperature
-                        maxValue: Math.max(105, (Backend.tjmaxEnabled && Backend.tjmax > 0) ? Backend.tjmax + 5 : 105)
-                        ringColor: Backend.cpuTemperature >= ((Backend.tjmaxEnabled && Backend.tjmax >= 75) ? Math.max(80, Backend.tjmax - 6) : 88) ? "#EF4444" : page.cpuAccent
+                        maxValue: Math.max(105, (Backend.tjmaxEnabled && Backend.tjmax >= 86) ? Backend.tjmax + 5 : 105)
+                        ringColor: Backend.cpuTemperature >= ((Backend.tjmaxEnabled && Backend.tjmax >= 86) ? Math.max(80, Backend.tjmax - 6) : 88) ? "#EF4444" : page.cpuAccent
                         mainText: Backend.cpuTemperature.toString()
                         unitText: "°C"
-                        subText: (Backend.tjmaxEnabled && Backend.tjmax > 0)
+                        subText: (Backend.tjmaxEnabled && Backend.tjmax >= 86)
                             ? ("TjMax " + Backend.tjmax + "°C")
                             : (Backend.cpuTemperature >= 88 ? "高负载" : "TjMax 默认")
                     }
@@ -679,9 +679,10 @@ Controls.ScrollView {
                             }
                         }
 
-                        // GPU vector fills & curves
+                        // Vector fills & curves (gated on page.visible so hidden HomePage builds 0 paths)
                         Shape {
                             anchors.fill: parent
+                            visible: page.visible
                             preferredRendererType: Shape.CurveRenderer
 
                             // GPU soft gradient fill
@@ -695,7 +696,7 @@ Controls.ScrollView {
                                     GradientStop { position: 1.0; color: Qt.rgba(page.gpuAccent.r, page.gpuAccent.g, page.gpuAccent.b, 0.0) }
                                 }
                                 PathPolyline {
-                                    path: trendChart.buildAreaPoints(Backend.gpuTempHistory)
+                                    path: page.visible ? trendChart.buildAreaPoints(Backend.gpuTempHistory) : []
                                 }
                             }
 
@@ -710,7 +711,7 @@ Controls.ScrollView {
                                     GradientStop { position: 1.0; color: Qt.rgba(page.cpuAccent.r, page.cpuAccent.g, page.cpuAccent.b, 0.0) }
                                 }
                                 PathPolyline {
-                                    path: trendChart.buildAreaPoints(Backend.cpuTempHistory)
+                                    path: page.visible ? trendChart.buildAreaPoints(Backend.cpuTempHistory) : []
                                 }
                             }
 
@@ -727,7 +728,7 @@ Controls.ScrollView {
                                 joinStyle: ShapePath.RoundJoin
                                 capStyle: ShapePath.RoundCap
                                 PathPolyline {
-                                    path: trendChart.buildPoints(Backend.gpuTempHistory)
+                                    path: page.visible ? trendChart.buildPoints(Backend.gpuTempHistory) : []
                                 }
                             }
 
@@ -744,7 +745,7 @@ Controls.ScrollView {
                                 joinStyle: ShapePath.RoundJoin
                                 capStyle: ShapePath.RoundCap
                                 PathPolyline {
-                                    path: trendChart.buildPoints(Backend.cpuTempHistory)
+                                    path: page.visible ? trendChart.buildPoints(Backend.cpuTempHistory) : []
                                 }
                             }
                         }

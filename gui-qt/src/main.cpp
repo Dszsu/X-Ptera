@@ -10,6 +10,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QSGRendererInterface>
 #include <QSystemTrayIcon>
 #include <QTimer>
 #include <QUrl>
@@ -37,6 +38,16 @@ static QIcon createAppIcon()
 
 int main(int argc, char *argv[])
 {
+#ifdef Q_OS_WINDOWS
+    // Default to Qt Quick Software renderer on Windows unless explicitly overridden.
+    // Avoids loading nvgpucomp64.dll/nvwgf2umx.dll (~73 MB Private RAM, 12 GPU threads, VRAM)
+    // and ensures the control center never wakes a sleeping dGPU in Hybrid mode.
+    if (qEnvironmentVariableIsEmpty("QT_QUICK_BACKEND")
+        && qEnvironmentVariableIsEmpty("QSG_RHI_BACKEND")) {
+        QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
+    }
+#endif
+
     QApplication app(argc, argv);
     app.setApplicationName("YiLong 16X Control Center");
     app.setOrganizationName("YiLong16X");
@@ -101,6 +112,11 @@ int main(int argc, char *argv[])
         if (auto *item = qobject_cast<QQuickItem *>(rootObject)) {
             window = item->window();
         }
+    }
+    if (window) {
+        // Release scenegraph backing buffers when hidden to system tray
+        window->setPersistentGraphics(false);
+        window->setPersistentSceneGraph(false);
     }
 
     // Native System Tray for instant mode switching & low-overhead background operation

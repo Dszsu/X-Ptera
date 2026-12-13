@@ -3,8 +3,6 @@
 
 #include <QObject>
 #include <QColor>
-#include <QImage>
-#include <QMap>
 #include <QVariantMap>
 #include <QtQml/qqml.h>
 
@@ -44,7 +42,6 @@ public:
     QVariantMap darkScheme() const;
 
     Q_INVOKABLE void setSeedColorHct(double hue, double chroma, double tone);
-    Q_INVOKABLE void setSourceImage(const QUrl &fileUrl);
 
 signals:
     void isDarkThemeChanged();

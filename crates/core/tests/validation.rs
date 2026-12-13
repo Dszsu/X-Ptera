@@ -1,4 +1,7 @@
-use yl16x_core::{BatteryHealthMode, CoreError, GpuMode, PerformanceMode, PowerLimits};
+use yl16x_core::{
+    BatteryHealthMode, CoreError, EcSleepState, FanSensitivity, GpuMode, PerformanceMode,
+    PowerLimits,
+};
 
 #[test]
 fn power_limits_are_monotonic() {
@@ -22,6 +25,120 @@ fn power_limits_reject_inversion() {
         tjmax_enabled: false,
     };
     assert_eq!(limits.validate().unwrap_err(), CoreError::InvalidArgument);
+}
+
+#[test]
+fn power_limits_enforce_ec_0109_bounds() {
+    // EC 0x9CFB Custom AC minimums: SPL >= 25, sPPT >= 25, fPPT >= 30
+    assert!(PowerLimits {
+        spl: 25,
+        sppt: 25,
+        fppt: 30,
+        tjmax: 120,
+        tjmax_enabled: false,
+    }
+    .validate()
+    .is_ok());
+
+    assert_eq!(
+        PowerLimits {
+            spl: 24,
+            sppt: 25,
+            fppt: 30,
+            tjmax: 95,
+            tjmax_enabled: false,
+        }
+        .validate()
+        .unwrap_err(),
+        CoreError::InvalidArgument
+    );
+
+    assert_eq!(
+        PowerLimits {
+            spl: 25,
+            sppt: 25,
+            fppt: 29,
+            tjmax: 95,
+            tjmax_enabled: false,
+        }
+        .validate()
+        .unwrap_err(),
+        CoreError::InvalidArgument
+    );
+
+    // EC 0x9C78 overheat cutoff requires >= 86 C when enabled (<= 85 ignored by firmware)
+    assert_eq!(
+        PowerLimits {
+            spl: 45,
+            sppt: 55,
+            fppt: 75,
+            tjmax: 85,
+            tjmax_enabled: true,
+        }
+        .validate()
+        .unwrap_err(),
+        CoreError::InvalidArgument
+    );
+    assert!(PowerLimits {
+        spl: 45,
+        sppt: 55,
+        fppt: 75,
+        tjmax: 86,
+        tjmax_enabled: true,
+    }
+    .validate()
+    .is_ok());
+}
+
+#[test]
+fn fan_sensitivity_matches_ec_pwm_ramp_polarity() {
+    assert_eq!(FanSensitivity::Default.code(), 0);
+    assert_eq!(FanSensitivity::Slow.code(), 1);
+    assert_eq!(FanSensitivity::Fast.code(), 3);
+    assert_eq!(FanSensitivity::from_code(0), Some(FanSensitivity::Default));
+    assert_eq!(FanSensitivity::from_code(1), Some(FanSensitivity::Slow));
+    assert_eq!(FanSensitivity::from_code(3), Some(FanSensitivity::Fast));
+    assert_eq!(FanSensitivity::from_code(2), None);
+}
+
+#[test]
+fn ec_sleep_days_match_ec_0109_bounds() {
+    assert!(EcSleepState {
+        enabled: true,
+        days: 1,
+    }
+    .validate()
+    .is_ok());
+    assert!(EcSleepState {
+        enabled: true,
+        days: 60,
+    }
+    .validate()
+    .is_ok());
+    assert_eq!(
+        EcSleepState {
+            enabled: true,
+            days: 0,
+        }
+        .validate()
+        .unwrap_err(),
+        CoreError::InvalidArgument
+    );
+    assert_eq!(
+        EcSleepState {
+            enabled: true,
+            days: 61,
+        }
+        .validate()
+        .unwrap_err(),
+        CoreError::InvalidArgument
+    );
+    assert!(EcSleepState {
+        enabled: false,
+        days: 0,
+    }
+    .validate()
+    .is_ok());
 }
 
 #[test]

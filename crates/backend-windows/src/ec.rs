@@ -1,3 +1,4 @@
+use std::ffi::CString;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -97,6 +98,12 @@ fn read_cpu_brand_string() -> Option<String> {
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
+struct SendHidApi(hidapi::HidApi);
+
+// All calls are strictly serialized by `cached_hid: Mutex<_>`, and Windows HID `open_path`
+// delegates directly to `CreateFileW` without thread-local state.
+unsafe impl Send for SendHidApi {}
+
 pub struct WindowsBackend {
     inner: Mutex<AcpiMethod>,
     nvml: NvmlSession,
@@ -111,6 +118,8 @@ pub struct WindowsBackend {
             Option<u16>,
         )>,
     >,
+    cached_preset_curves: Mutex<[Option<FanCurve>; 6]>,
+    cached_hid: Mutex<Option<(SendHidApi, CString)>>,
     ec_mailbox_dirty: AtomicBool,
 }
 
@@ -123,6 +132,8 @@ impl WindowsBackend {
             cached_cpu_max_rpm: AtomicU16::new(0),
             cached_gpu_max_rpm: AtomicU16::new(0),
             cached_static_info: Mutex::new(None),
+            cached_preset_curves: Mutex::new([None; 6]),
+            cached_hid: Mutex::new(None),
             ec_mailbox_dirty: AtomicBool::new(true),
         })
     }
@@ -154,18 +165,20 @@ impl WindowsBackend {
         Self::check(method.call(AcpimethodKind::Smi.method_name(), &packet.encode()))
     }
 
-    fn ec_read_with_dirty(&self, method: &AcpiMethod, address: u8) -> CoreResult<u8> {
+    /// EC 01.09 (`BANK0:0xEC34`) supports multi-byte burst reads (`BRAM[146] = len <= 32`)
+    /// into `BRAM[160..160+len]` in a single mailbox transaction, avoiding 6 extra WMI RPCs per byte.
+    fn ec_trigger_read_burst(&self, method: &AcpiMethod, start_address: u8, len: u8) -> CoreResult<()> {
         if self.ec_mailbox_dirty.load(Ordering::Relaxed) {
             if let Ok(131) = Self::io_locked(method, MemIoPacket::port_read(EC_PORT_MAILBOX, 148)) {
                 let _ = Self::io_locked(method, MemIoPacket::port_write(EC_PORT_MAILBOX, 148, 128));
             }
         }
         Self::io_locked(method, MemIoPacket::port_write(EC_PORT_MAILBOX, 148, 0))?;
-        Self::io_locked(method, MemIoPacket::port_write(EC_PORT_MAILBOX, 146, 1))?;
+        Self::io_locked(method, MemIoPacket::port_write(EC_PORT_MAILBOX, 146, len))?;
         Self::io_locked(method, MemIoPacket::port_write(EC_PORT_MAILBOX, 144, 0))?;
         Self::io_locked(
             method,
-            MemIoPacket::port_write(EC_PORT_MAILBOX, 145, address),
+            MemIoPacket::port_write(EC_PORT_MAILBOX, 145, start_address),
         )?;
         Self::io_locked(method, MemIoPacket::port_write(EC_PORT_MAILBOX, 147, 160))?;
         let mut ready = false;
@@ -181,34 +194,20 @@ impl WindowsBackend {
             }
         }
         self.ec_mailbox_dirty.store(!ready, Ordering::Relaxed);
-        let value = Self::io_locked(method, MemIoPacket::port_read(EC_PORT_MAILBOX, 160))?;
+        Ok(())
+    }
+
+    fn ec_read_burst_byte(method: &AcpiMethod, offset: u8) -> CoreResult<u8> {
+        let value = Self::io_locked(
+            method,
+            MemIoPacket::port_read(EC_PORT_MAILBOX, 160u8.wrapping_add(offset)),
+        )?;
         u8::try_from(value).map_err(|_| CoreError::Hardware("EC read out of range".into()))
     }
 
-    fn ec_read_locked(method: &AcpiMethod, address: u8) -> CoreResult<u8> {
-        if let Ok(131) = Self::io_locked(method, MemIoPacket::port_read(EC_PORT_MAILBOX, 148)) {
-            let _ = Self::io_locked(method, MemIoPacket::port_write(EC_PORT_MAILBOX, 148, 128));
-        }
-        Self::io_locked(method, MemIoPacket::port_write(EC_PORT_MAILBOX, 148, 0))?;
-        Self::io_locked(method, MemIoPacket::port_write(EC_PORT_MAILBOX, 146, 1))?;
-        Self::io_locked(method, MemIoPacket::port_write(EC_PORT_MAILBOX, 144, 0))?;
-        Self::io_locked(
-            method,
-            MemIoPacket::port_write(EC_PORT_MAILBOX, 145, address),
-        )?;
-        Self::io_locked(method, MemIoPacket::port_write(EC_PORT_MAILBOX, 147, 160))?;
-        for attempt in 0..25 {
-            if let Ok(0) = Self::io_locked(method, MemIoPacket::port_read(EC_PORT_MAILBOX, 147)) {
-                break;
-            }
-            if attempt < 3 {
-                std::thread::yield_now();
-            } else {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
-        let value = Self::io_locked(method, MemIoPacket::port_read(EC_PORT_MAILBOX, 160))?;
-        u8::try_from(value).map_err(|_| CoreError::Hardware("EC read out of range".into()))
+    fn ec_read_with_dirty(&self, method: &AcpiMethod, address: u8) -> CoreResult<u8> {
+        self.ec_trigger_read_burst(method, address, 1)?;
+        Self::ec_read_burst_byte(method, 0)
     }
 
     fn static_machine_info_locked(
@@ -229,13 +228,18 @@ impl WindowsBackend {
             return Ok(cached);
         }
         let cpu_name = read_cpu_brand_string();
-        let mut version = [0u8; 4];
-        for (idx, byte) in version.iter_mut().enumerate() {
-            *byte = self.ec_read_with_dirty(method, idx as u8)?;
-        }
-        let sku = self.ec_read_with_dirty(method, 5)?;
-        let phase_high = self.ec_read_with_dirty(method, 51)?;
-        let phase_low = self.ec_read_with_dirty(method, 50)?;
+        // Burst-read EC[0..6] (version 0..4 + sku at 5) and EC[50..52] (phase) in 2 transactions instead of 7
+        self.ec_trigger_read_burst(method, 0, 6)?;
+        let version = [
+            Self::ec_read_burst_byte(method, 0)?,
+            Self::ec_read_burst_byte(method, 1)?,
+            Self::ec_read_burst_byte(method, 2)?,
+            Self::ec_read_burst_byte(method, 3)?,
+        ];
+        let sku = Self::ec_read_burst_byte(method, 5)?;
+        self.ec_trigger_read_burst(method, 50, 2)?;
+        let phase_low = Self::ec_read_burst_byte(method, 0)?;
+        let phase_high = Self::ec_read_burst_byte(method, 1)?;
         let ssid_raw = Self::do_method_locked(method, DoMethodCommand::GetSsid)?;
         let tuple = (
             cpu_name,
@@ -251,19 +255,62 @@ impl WindowsBackend {
         Ok(tuple)
     }
 
+    /// Wait until EC clears `BRAM[18]` (`0x2212`) after a `0x9B`/`0x9C` fan-table command.
+    fn wait_index_cmd_done_locked(method: &AcpiMethod) {
+        for attempt in 0..25 {
+            if let Ok(0) = Self::index_read_locked(method, 18) {
+                return;
+            }
+            if attempt < 3 {
+                std::thread::yield_now();
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    /// Read immutable SKU hardware fan RPM ceiling from Performance ROM table (`mode = 2`, step 9).
+    /// Note: `EC[6]`/`EC[7]` (`0x0858`/`0x0868`) hold the active mode's `step[8]` speed and shift
+    /// whenever the mode or Custom `step[8]` changes, so they cannot be used as a fixed ceiling.
+    fn probe_hardware_max_rpm_locked(method: &AcpiMethod) -> Option<(u16, u16)> {
+        Self::index_write_locked(method, 19, PerformanceMode::Performance.code()).ok()?;
+        Self::index_write_locked(method, 20, 9).ok()?;
+        Self::index_write_locked(method, 18, 155).ok()?;
+        Self::wait_index_cmd_done_locked(method);
+        let cpu = Self::index_read_locked(method, 48).ok()?;
+        let gpu = Self::index_read_locked(method, 49).ok()?;
+        let _ = Self::index_write_locked(method, 25, 0);
+        if cpu >= 20 && gpu >= 20 {
+            Some((u16::from(cpu) * 100, u16::from(gpu) * 100))
+        } else {
+            None
+        }
+    }
+
     fn fan_state_locked(&self, method: &AcpiMethod) -> CoreResult<FanState> {
-        let cpu_rpm = u16::from(self.ec_read_with_dirty(method, 8)?) * 100;
-        let gpu_rpm = u16::from(self.ec_read_with_dirty(method, 9)?) * 100;
+        // DSDT DoMethod(8)/(9) return exact 16-bit RPM from BRAM[0x62..0x65] in 1 WMI RPC each.
+        let cpu_rpm = match Self::do_method_locked(method, DoMethodCommand::GetCpuFanRpm) {
+            Ok(v) if v <= 20_000 => v as u16,
+            _ => u16::from(self.ec_read_with_dirty(method, 8)?) * 100,
+        };
+        let gpu_rpm = match Self::do_method_locked(method, DoMethodCommand::GetGpuFanRpm) {
+            Ok(v) if v <= 20_000 => v as u16,
+            _ => u16::from(self.ec_read_with_dirty(method, 9)?) * 100,
+        };
+
         let mut cpu_max_rpm = self.cached_cpu_max_rpm.load(Ordering::Relaxed);
-        if cpu_max_rpm == 0 {
-            cpu_max_rpm = u16::from(self.ec_read_with_dirty(method, 6)?) * 100;
+        let mut gpu_max_rpm = self.cached_gpu_max_rpm.load(Ordering::Relaxed);
+        if cpu_max_rpm == 0 || gpu_max_rpm == 0 {
+            if let Some((rom_cpu, rom_gpu)) = Self::probe_hardware_max_rpm_locked(method) {
+                cpu_max_rpm = rom_cpu;
+                gpu_max_rpm = rom_gpu;
+            } else {
+                cpu_max_rpm = u16::from(self.ec_read_with_dirty(method, 6)?) * 100;
+                gpu_max_rpm = u16::from(self.ec_read_with_dirty(method, 7)?) * 100;
+            }
             if cpu_max_rpm > 0 {
                 self.cached_cpu_max_rpm.store(cpu_max_rpm, Ordering::Relaxed);
             }
-        }
-        let mut gpu_max_rpm = self.cached_gpu_max_rpm.load(Ordering::Relaxed);
-        if gpu_max_rpm == 0 {
-            gpu_max_rpm = u16::from(self.ec_read_with_dirty(method, 7)?) * 100;
             if gpu_max_rpm > 0 {
                 self.cached_gpu_max_rpm.store(gpu_max_rpm, Ordering::Relaxed);
             }
@@ -317,7 +364,7 @@ impl WindowsBackend {
                 Self::index_write_locked(method, 19, mode)?;
                 Self::index_write_locked(method, 20, group_base)?;
                 Self::index_write_locked(method, 18, 155)?;
-                std::thread::sleep(Duration::from_millis(if attempt == 0 { 12 } else { 20 }));
+                Self::wait_index_cmd_done_locked(method);
 
                 let mut batch = [FanCurveStep {
                     cpu_speed: 0,
@@ -377,6 +424,40 @@ impl WindowsBackend {
         Ok(FanCurve { steps })
     }
 
+    /// Cache immutable preset ROM fan curves (`mode != 3`), saving ~92 WMI RPCs (~370 ms)
+    /// on every status refresh / preset mode switch. Custom mode (`mode == 3`) is always read live.
+    fn fan_curve_cached_locked(&self, method: &AcpiMethod, mode: u8) -> CoreResult<FanCurve> {
+        let is_preset = mode != PerformanceMode::Custom.code() && usize::from(mode) < 6;
+        if is_preset {
+            if let Ok(cache) = self.cached_preset_curves.lock() {
+                if let Some(curve) = cache[usize::from(mode)] {
+                    return Ok(curve);
+                }
+            }
+        }
+        let curve = Self::fan_curve_locked(method, mode)?;
+        if is_preset {
+            if let Ok(mut cache) = self.cached_preset_curves.lock() {
+                cache[usize::from(mode)] = Some(curve);
+            }
+            // Performance ROM step[9] also supplies immutable SKU hardware max RPM
+            if mode == PerformanceMode::Performance.code()
+                && (self.cached_cpu_max_rpm.load(Ordering::Relaxed) == 0
+                    || self.cached_gpu_max_rpm.load(Ordering::Relaxed) == 0)
+            {
+                let cpu = curve.steps[9].cpu_speed;
+                let gpu = curve.steps[9].gpu_speed;
+                if cpu >= 20 && gpu >= 20 {
+                    self.cached_cpu_max_rpm
+                        .store(u16::from(cpu) * 100, Ordering::Relaxed);
+                    self.cached_gpu_max_rpm
+                        .store(u16::from(gpu) * 100, Ordering::Relaxed);
+                }
+            }
+        }
+        Ok(curve)
+    }
+
     fn ec_write_locked(method: &AcpiMethod, address: u8, data: u8) -> CoreResult<()> {
         Self::io_locked(method, MemIoPacket::port_write(EC_PORT_MAILBOX, 148, 0))?;
         Self::io_locked(method, MemIoPacket::port_write(EC_PORT_MAILBOX, 145, 0))?;
@@ -412,24 +493,17 @@ impl WindowsBackend {
         Ok(())
     }
 
+    /// Mark EC eFlash NVRAM dirty (`XRAM[0x08D0] = 0x78` = `'x'`) so EC persists settings
+    /// to sector `0x9400` on sleep/shutdown/mode-change. (APML commit uses `EC[199] = 183`.)
     fn notify_ec_locked(method: &AcpiMethod) -> CoreResult<()> {
         Self::ec_write_locked(method, 191, 120)
     }
 
+    /// EC 01.09 (`0x8A39`) drives full-curve cooling directly from `EC[65]` (`BRAM[102]` = `0x2266`),
+    /// setting virtual CPU/GPU temps to 100°C when `1` and 0 when `0`. (`EC[76]`/`EC[77]` are raw PWM
+    /// duty registers overwritten every EC tick and are not written by official `ControlCenter_HW`.)
     fn set_quick_cool_locked(method: &AcpiMethod, enabled: bool) -> CoreResult<()> {
-        if !enabled {
-            return Self::ec_write_locked(method, 65, 0);
-        }
-        let code = Self::index_read_locked(method, 96)?;
-        let mode = PerformanceMode::from_code(code).unwrap_or(PerformanceMode::Balanced);
-        let (cpu_target, gpu_target) = match mode {
-            PerformanceMode::Quiet | PerformanceMode::QuietBattery => (110, 110),
-            PerformanceMode::Balanced | PerformanceMode::BalancedBattery => (132, 141),
-            PerformanceMode::Performance | PerformanceMode::Custom => (156, 176),
-        };
-        Self::ec_write_locked(method, 65, 1)?;
-        Self::ec_write_locked(method, 76, cpu_target)?;
-        Self::ec_write_locked(method, 77, gpu_target)
+        Self::ec_write_locked(method, 65, u8::from(enabled))
     }
 
     fn prefs_path() -> Option<PathBuf> {
@@ -461,19 +535,34 @@ impl WindowsBackend {
         }
     }
 
-    fn open_hid_device() -> CoreResult<hidapi::HidDevice> {
+    fn open_hid_device(&self) -> CoreResult<hidapi::HidDevice> {
+        let mut guard = self
+            .cached_hid
+            .lock()
+            .map_err(|_| CoreError::Hardware("HID cache mutex poisoned".into()))?;
+        // Fast path: reuse initialized HidApi + cached device path (avoids SetupAPI USB scan)
+        if let Some((ref api, ref path)) = *guard {
+            if let Ok(dev) = api.0.open_path(path.as_c_str()) {
+                return Ok(dev);
+            }
+        }
+
         let api = hidapi::HidApi::new()
             .map_err(|error| CoreError::Hardware(format!("HID init failed: {error}")))?;
-        let info = api
+        let path = api
             .device_list()
             .find(|info| {
                 info.vendor_id() == LIGHT_VENDOR_ID
                     && info.product_id() == LIGHT_PRODUCT_ID
                     && info.interface_number() == i32::from(LIGHT_INTERFACE_NUMBER)
             })
+            .map(|info| info.path().to_owned())
             .ok_or_else(|| CoreError::Hardware("BYD lighting interface not found".into()))?;
-        info.open_device(&api)
-            .map_err(|error| CoreError::Hardware(format!("HID open failed: {error}")))
+        let dev = api
+            .open_path(path.as_c_str())
+            .map_err(|error| CoreError::Hardware(format!("HID open failed: {error}")))?;
+        *guard = Some((SendHidApi(api), path));
+        Ok(dev)
     }
 
     fn send_hid_frame(device: &hidapi::HidDevice, frame: LightFrame) -> CoreResult<()> {
@@ -488,7 +577,7 @@ impl WindowsBackend {
     }
 
     fn query_light_info(&self) -> CoreResult<LightInfo> {
-        let device = Self::open_hid_device()?;
+        let device = self.open_hid_device()?;
         Self::send_hid_frame(&device, LightFrame::new(DeviceCommand::Info.into()))?;
         let mut response = [0u8; 64];
         let read = device
@@ -512,7 +601,7 @@ impl Backend for WindowsBackend {
             fan_curve: true,
             power_limits: true,
             mux: true,
-            lighting: Self::open_hid_device().is_ok(),
+            lighting: self.open_hid_device().is_ok(),
             battery_health: true,
             usb_charging: true,
             events: true,
@@ -547,8 +636,9 @@ impl Backend for WindowsBackend {
             return Ok(fast);
         }
         let method = self.lock_wmi()?;
-        let flags = Self::ec_read_locked(&method, 15)?;
-        let battery = Self::ec_read_locked(&method, 16)?;
+        self.ec_trigger_read_burst(&method, 15, 2)?;
+        let flags = Self::ec_read_burst_byte(&method, 0)?;
+        let battery = Self::ec_read_burst_byte(&method, 1)?;
         Ok(PowerState {
             ac_online: flags & 0x10 != 0,
             battery_percent: battery.min(100),
@@ -585,28 +675,21 @@ impl Backend for WindowsBackend {
             None => self.ec_read_with_dirty(&method, 15)? & 0x10 != 0,
         };
         let safe_mode = mode.safe_request(ac_online);
-        let enable = Self::index_read_locked(&method, 112)?;
-        Self::index_write_locked(&method, 112, enable | 0x01)?;
+        // Write active performance mode directly to BRAM[96] (`0x2260`) and mark eFlash dirty.
+        // (`BRAM[112]` / `0x2270` is unreferenced in EC 01.09, and Quick Cool `BRAM[102]` is
+        // enforced automatically across mode switches by EC task `0x8A39`.)
         Self::index_write_locked(&method, 96, safe_mode.code())?;
         Self::notify_ec_locked(&method)?;
 
-        // Match official Page1ViewModel.ModeChange:
-        // 1) Re-apply quick cool RPM targets if quick cool is currently enabled.
-        if Self::index_read_locked(&method, 102).unwrap_or(0) == 1 {
-            let _ = Self::set_quick_cool_locked(&method, true);
-        }
-        // 2) Clear custom TjMax & custom fan sensitivity bits when leaving Custom mode.
+        // Clear custom overheat-cutoff (bit 4) & fan sensitivity (bit 5) when leaving Custom mode.
         if safe_mode != PerformanceMode::Custom {
-            let flags = Self::ec_read_locked(&method, 112)?;
+            let flags = self.ec_read_with_dirty(&method, 112)?;
             let cleaned = flags & !0x30;
             if cleaned != flags {
                 Self::ec_write_locked(&method, 112, cleaned)?;
                 Self::notify_ec_locked(&method)?;
             }
         }
-        // Performance mode changes the hardware fan ceiling in EC RAM 6/7.
-        self.cached_cpu_max_rpm.store(0, Ordering::Relaxed);
-        self.cached_gpu_max_rpm.store(0, Ordering::Relaxed);
         Ok(())
     }
 
@@ -622,12 +705,13 @@ impl Backend for WindowsBackend {
 
     fn power_limits(&self) -> CoreResult<PowerLimits> {
         let method = self.lock_wmi()?;
-        let flags = Self::ec_read_locked(&method, 112)?;
+        let flags = self.ec_read_with_dirty(&method, 112)?;
+        self.ec_trigger_read_burst(&method, 195, 4)?;
         Ok(PowerLimits {
-            spl: Self::ec_read_locked(&method, 195)?,
-            sppt: Self::ec_read_locked(&method, 196)?,
-            fppt: Self::ec_read_locked(&method, 197)?,
-            tjmax: Self::ec_read_locked(&method, 198)?,
+            spl: Self::ec_read_burst_byte(&method, 0)?,
+            sppt: Self::ec_read_burst_byte(&method, 1)?,
+            fppt: Self::ec_read_burst_byte(&method, 2)?,
+            tjmax: Self::ec_read_burst_byte(&method, 3)?,
             tjmax_enabled: flags & 0x10 != 0,
         })
     }
@@ -635,22 +719,21 @@ impl Backend for WindowsBackend {
     fn set_power_limits(&self, limits: PowerLimits) -> CoreResult<()> {
         limits.validate()?;
         let method = self.lock_wmi()?;
-        // Match official Page1ViewModel / Central.WMI.Wmi sequence:
-        // 1) SetTjControl(flag): RAM[112] bit4 + NotifyEC
-        let flags = Self::ec_read_locked(&method, 112)?;
+        // 1) EC overheat emergency power-off enable (`EC[112]` bit 4) & threshold (`EC[198]` = `0x03FF`).
+        //    Only write `EC[198]` when enabled or within valid non-reset bounds (86..=120).
+        let flags = self.ec_read_with_dirty(&method, 112)?;
         let flags = if limits.tjmax_enabled {
             flags | 0x10
         } else {
             flags & !0x10
         };
         Self::ec_write_locked(&method, 112, flags)?;
-        Self::notify_ec_locked(&method)?;
+        if limits.tjmax_enabled || (86..=120).contains(&limits.tjmax) {
+            Self::ec_write_locked(&method, 198, limits.tjmax)?;
+        }
 
-        // 2) SetTjMax(val): RAM[198] + NotifyEC
-        Self::ec_write_locked(&method, 198, limits.tjmax)?;
-        Self::notify_ec_locked(&method)?;
-
-        // 3) SetSPL / SetsPPT / SetfPPT: RAM[195..197] + commit 199=183 + NotifyEC
+        // 2) Custom AC SPL / sPPT / fPPT (`EC[195..197]`), commit APML (`EC[199] = 183`),
+        //    and mark eFlash dirty (`EC[191] = 120`) once.
         Self::ec_write_locked(&method, 195, limits.spl)?;
         Self::ec_write_locked(&method, 196, limits.sppt)?;
         Self::ec_write_locked(&method, 197, limits.fppt)?;
@@ -660,17 +743,18 @@ impl Backend for WindowsBackend {
 
     fn battery_health(&self) -> CoreResult<BatteryHealthMode> {
         let method = self.lock_wmi()?;
-        let flags = Self::ec_read_locked(&method, 112)?;
+        self.ec_trigger_read_burst(&method, 112, 8)?;
+        let flags = Self::ec_read_burst_byte(&method, 0)?;
         if flags & 0x02 == 0 {
             return Ok(BatteryHealthMode::Standard);
         }
-        let code = Self::ec_read_locked(&method, 119)?;
+        let code = Self::ec_read_burst_byte(&method, 7)?;
         Ok(BatteryHealthMode::from_code(code).unwrap_or(BatteryHealthMode::Standard))
     }
 
     fn set_battery_health(&self, mode: BatteryHealthMode) -> CoreResult<()> {
         let method = self.lock_wmi()?;
-        let flags = Self::ec_read_locked(&method, 112)?;
+        let flags = self.ec_read_with_dirty(&method, 112)?;
         let flags = if mode == BatteryHealthMode::Standard {
             flags & !0x02
         } else {
@@ -699,7 +783,7 @@ impl Backend for WindowsBackend {
     }
 
     fn set_light_state(&self, state: LightState) -> CoreResult<()> {
-        let device = Self::open_hid_device()?;
+        let device = self.open_hid_device()?;
         let mut prefs = Self::load_light_prefs();
         prefs.red = state.red;
         prefs.green = state.green;
@@ -762,7 +846,7 @@ impl Backend for WindowsBackend {
     }
 
     fn reset_light(&self) -> CoreResult<()> {
-        let device = Self::open_hid_device()?;
+        let device = self.open_hid_device()?;
         Self::send_hid_frame(&device, LightFrame::new(DeviceCommand::Reset.into()))?;
         std::thread::sleep(Duration::from_millis(20));
         Self::send_hid_frame(&device, LightFrame::new(DeviceCommand::Save.into()))?;
@@ -771,7 +855,7 @@ impl Backend for WindowsBackend {
     }
 
     fn set_light_sleep_seconds(&self, seconds: u16) -> CoreResult<()> {
-        let device = Self::open_hid_device()?;
+        let device = self.open_hid_device()?;
         Self::send_hid_frame(&device, LightFrame::auto_close_timeout(seconds))?;
         std::thread::sleep(Duration::from_millis(15));
         Self::send_hid_frame(&device, LightFrame::new(DeviceCommand::Save.into()))?;
@@ -796,10 +880,10 @@ impl Backend for WindowsBackend {
 
     fn gpu_mode(&self) -> CoreResult<GpuMode> {
         let method = self.lock_wmi()?;
-        let mut code = Self::ec_read_locked(&method, 192)?;
+        let mut code = self.ec_read_with_dirty(&method, 192)?;
         let mut retries = 3;
         while code > 3 && retries > 0 {
-            code = Self::ec_read_locked(&method, 192)?;
+            code = self.ec_read_with_dirty(&method, 192)?;
             retries -= 1;
         }
         Ok(GpuMode::from_code(code))
@@ -813,7 +897,7 @@ impl Backend for WindowsBackend {
     fn set_win_key_lock(&self, enabled: bool) -> CoreResult<()> {
         let prefs = Self::load_light_prefs();
         let ec_sleep_on = self.ec_sleep().map(|s| s.enabled).unwrap_or(false);
-        let device = Self::open_hid_device()?;
+        let device = self.open_hid_device()?;
         Self::send_hid_frame(
             &device,
             LightFrame::key_operation(enabled, prefs.fn_key_locked, ec_sleep_on),
@@ -828,7 +912,7 @@ impl Backend for WindowsBackend {
             .map(|info| info.win_key_locked)
             .unwrap_or(false);
         let ec_sleep_on = self.ec_sleep().map(|s| s.enabled).unwrap_or(false);
-        let device = Self::open_hid_device()?;
+        let device = self.open_hid_device()?;
         Self::send_hid_frame(
             &device,
             LightFrame::key_operation(win_locked, enabled, ec_sleep_on),
@@ -843,12 +927,12 @@ impl Backend for WindowsBackend {
 
     fn auto_power_on(&self) -> CoreResult<bool> {
         let method = self.lock_wmi()?;
-        Ok(Self::ec_read_locked(&method, 112)? & 0x04 != 0)
+        Ok(self.ec_read_with_dirty(&method, 112)? & 0x04 != 0)
     }
 
     fn set_auto_power_on(&self, enabled: bool) -> CoreResult<()> {
         let method = self.lock_wmi()?;
-        let flags = Self::ec_read_locked(&method, 112)?;
+        let flags = self.ec_read_with_dirty(&method, 112)?;
         let flags = if enabled { flags | 0x04 } else { flags & !0x04 };
         Self::ec_write_locked(&method, 112, flags)?;
         Self::notify_ec_locked(&method)
@@ -857,7 +941,7 @@ impl Backend for WindowsBackend {
     fn fan_curve(&self) -> CoreResult<FanCurve> {
         let method = self.lock_wmi()?;
         let mode = Self::index_read_locked(&method, 96)?;
-        Self::fan_curve_locked(&method, mode)
+        self.fan_curve_cached_locked(&method, mode)
     }
 
     fn set_fan_curve(&self, curve: FanCurve) -> CoreResult<()> {
@@ -880,26 +964,28 @@ impl Backend for WindowsBackend {
                 Self::index_write_locked(&method, 48 + k as u8, *byte)?;
             }
             Self::index_write_locked(&method, 25, 0)?;
+            // `0x9C` (156) writes step to `0x941B + step*6` and marks `0x08D0 = 0x78` (eFlash dirty).
             Self::index_write_locked(&method, 18, 156)?;
-            Self::ec_write_locked(&method, 201, 121)?;
+            Self::wait_index_cmd_done_locked(&method);
             let _ = Self::index_read_locked(&method, 25)?;
         }
-        Ok(())
+        // Trigger `0x829C` once after all 10 steps are written to reload live Custom fan RAM.
+        Self::ec_write_locked(&method, 201, 121)
     }
 
     fn fan_sensitivity(&self) -> CoreResult<FanSensitivity> {
         let method = self.lock_wmi()?;
-        let enabled = Self::ec_read_locked(&method, 112)? & 0x20 != 0;
+        let enabled = self.ec_read_with_dirty(&method, 112)? & 0x20 != 0;
         if !enabled {
             return Ok(FanSensitivity::Default);
         }
-        let value = Self::ec_read_locked(&method, 200)?;
+        let value = self.ec_read_with_dirty(&method, 200)?;
         Ok(FanSensitivity::from_code(value).unwrap_or(FanSensitivity::Default))
     }
 
     fn set_fan_sensitivity(&self, sensitivity: FanSensitivity) -> CoreResult<()> {
         let method = self.lock_wmi()?;
-        let flags = Self::ec_read_locked(&method, 112)?;
+        let flags = self.ec_read_with_dirty(&method, 112)?;
         match sensitivity {
             FanSensitivity::Default => {
                 Self::ec_write_locked(&method, 112, flags & !0x20)?;
@@ -914,14 +1000,15 @@ impl Backend for WindowsBackend {
 
     fn ec_sleep(&self) -> CoreResult<EcSleepState> {
         let method = self.lock_wmi()?;
-        let enabled = Self::ec_read_locked(&method, 112)? & 0x08 != 0;
-        let days = Self::ec_read_locked(&method, 202)?;
+        let enabled = self.ec_read_with_dirty(&method, 112)? & 0x08 != 0;
+        let days = self.ec_read_with_dirty(&method, 202)?;
         Ok(EcSleepState { enabled, days })
     }
 
     fn set_ec_sleep(&self, state: EcSleepState) -> CoreResult<()> {
+        state.validate()?;
         let method = self.lock_wmi()?;
-        let flags = Self::ec_read_locked(&method, 112)?;
+        let flags = self.ec_read_with_dirty(&method, 112)?;
         let flags = if state.enabled {
             Self::ec_write_locked(&method, 202, state.days)?;
             flags | 0x08
@@ -935,7 +1022,7 @@ impl Backend for WindowsBackend {
         // Also sync shutdown-battery-display bit with USB MCU like official Page3ViewModel
         if let Ok(info) = self.query_light_info() {
             let prefs = Self::load_light_prefs();
-            if let Ok(device) = Self::open_hid_device() {
+            if let Ok(device) = self.open_hid_device() {
                 let _ = Self::send_hid_frame(
                     &device,
                     LightFrame::key_operation(
@@ -962,19 +1049,30 @@ impl Backend for WindowsBackend {
     }
 
     fn telemetry(&self) -> CoreResult<TelemetrySnapshot> {
+        self.telemetry_with_options(true)
+    }
+
+    fn telemetry_with_options(&self, include_gpu_detail: bool) -> CoreResult<TelemetrySnapshot> {
         let power_state = fast_win32_power_state();
         let (thermal_state, fan_state, power_state, performance_mode, quick_cool, dgpu_online) = {
             let method = self.lock_wmi()?;
+            let dgpu = Self::do_method_locked(&method, DoMethodCommand::GetDgpuStatus)
+                .unwrap_or(0)
+                == 1;
             let cpu = Self::do_method_locked(&method, DoMethodCommand::GetCpuTemperature)? as u8;
-            let gpu =
+            let gpu = if dgpu {
                 Self::do_method_locked(&method, DoMethodCommand::GetGpuTemperature).unwrap_or(0)
-                    as u8;
+                    as u8
+            } else {
+                0
+            };
             let fan = self.fan_state_locked(&method)?;
             let pwr = match power_state {
                 Some(fast) => fast,
                 None => {
-                    let flags = self.ec_read_with_dirty(&method, 15)?;
-                    let battery = self.ec_read_with_dirty(&method, 16)?;
+                    self.ec_trigger_read_burst(&method, 15, 2)?;
+                    let flags = Self::ec_read_burst_byte(&method, 0)?;
+                    let battery = Self::ec_read_burst_byte(&method, 1)?;
                     PowerState {
                         ac_online: flags & 0x10 != 0,
                         battery_percent: battery.min(100),
@@ -986,9 +1084,6 @@ impl Backend for WindowsBackend {
                 CoreError::Hardware(format!("unknown performance mode: {mode_code}"))
             })?;
             let qcool = Self::index_read_locked(&method, 102).unwrap_or(0) == 1;
-            let dgpu = Self::do_method_locked(&method, DoMethodCommand::GetDgpuStatus)
-                .unwrap_or(0)
-                == 1;
             (
                 ThermalState {
                     cpu_temperature: cpu,
@@ -1001,7 +1096,7 @@ impl Backend for WindowsBackend {
                 dgpu,
             )
         };
-        let gpu_telemetry = if dgpu_online {
+        let gpu_telemetry = if dgpu_online && include_gpu_detail {
             self.nvml.query()
         } else {
             GpuTelemetry::default()
@@ -1049,46 +1144,72 @@ impl Backend for WindowsBackend {
             };
 
             let cpu = Self::do_method_locked(&method, DoMethodCommand::GetCpuTemperature)? as u8;
-            let gpu =
+            let gpu = if dgpu_online {
                 Self::do_method_locked(&method, DoMethodCommand::GetGpuTemperature).unwrap_or(0)
-                    as u8;
+                    as u8
+            } else {
+                0
+            };
             let thermal_state = ThermalState {
                 cpu_temperature: cpu,
                 gpu_temperature: gpu,
             };
-            // Refresh fan RPM ceilings on full status queries (mode/AC/BIOS can alter EC RAM 6/7).
-            self.cached_cpu_max_rpm.store(0, Ordering::Relaxed);
-            self.cached_gpu_max_rpm.store(0, Ordering::Relaxed);
-            let fan_state = self.fan_state_locked(&method)?;
 
             let mode_code = Self::index_read_locked(&method, 96)?;
             let performance_mode = PerformanceMode::from_code(mode_code).ok_or_else(|| {
                 CoreError::Hardware(format!("unknown performance mode: {mode_code}"))
             })?;
 
-            // Read EC flag byte 112 ONCE instead of 5 separate EC mailbox transactions (~160ms saved!)
-            let flags_112 = self.ec_read_with_dirty(&method, 112)?;
+            // Read fan curve before fan_state so Performance ROM step[9] primes cached_*_max_rpm
+            let fan_curve = self.fan_curve_cached_locked(&method, mode_code).unwrap_or_default();
+            let fan_state = self.fan_state_locked(&method)?;
 
-            let power_limits = PowerLimits {
-                spl: self.ec_read_with_dirty(&method, 195)?,
-                sppt: self.ec_read_with_dirty(&method, 196)?,
-                fppt: self.ec_read_with_dirty(&method, 197)?,
-                tjmax: self.ec_read_with_dirty(&method, 198)?,
-                tjmax_enabled: flags_112 & 0x10 != 0,
-            };
-
+            // Burst 1: EC[112..120] -> flags_112 ([0]) + battery_health ([7]) in ONE mailbox transaction
+            self.ec_trigger_read_burst(&method, 112, 8)?;
+            let flags_112 = Self::ec_read_burst_byte(&method, 0)?;
             let battery_health = if flags_112 & 0x02 == 0 {
                 BatteryHealthMode::Standard
             } else {
-                let code = self.ec_read_with_dirty(&method, 119)?;
+                let code = Self::ec_read_burst_byte(&method, 7)?;
                 BatteryHealthMode::from_code(code).unwrap_or(BatteryHealthMode::Standard)
             };
+
+            // Burst 2: EC[192..203] -> gpu_mode ([0]), spl/sppt/fppt/tjmax ([3..7]), sensitivity ([8]), ec_sleep days ([10])
+            self.ec_trigger_read_burst(&method, 192, 11)?;
+            let mut gpu_code = Self::ec_read_burst_byte(&method, 0)?;
+            let power_limits = PowerLimits {
+                spl: Self::ec_read_burst_byte(&method, 3)?,
+                sppt: Self::ec_read_burst_byte(&method, 4)?,
+                fppt: Self::ec_read_burst_byte(&method, 5)?,
+                tjmax: Self::ec_read_burst_byte(&method, 6)?,
+                tjmax_enabled: flags_112 & 0x10 != 0,
+            };
+            let fan_sensitivity = if flags_112 & 0x20 == 0 {
+                FanSensitivity::Default
+            } else {
+                Self::ec_read_burst_byte(&method, 8)
+                    .ok()
+                    .and_then(FanSensitivity::from_code)
+                    .unwrap_or(FanSensitivity::Default)
+            };
+            let ec_sleep = EcSleepState {
+                enabled: flags_112 & 0x08 != 0,
+                days: Self::ec_read_burst_byte(&method, 10).unwrap_or(3),
+            };
+
+            let mut retries = 3;
+            while gpu_code > 3 && retries > 0 {
+                gpu_code = self.ec_read_with_dirty(&method, 192)?;
+                retries -= 1;
+            }
+            let gpu_mode = GpuMode::from_code(gpu_code);
 
             let power_state = match power_fast {
                 Some(fast) => fast,
                 None => {
-                    let flags = self.ec_read_with_dirty(&method, 15)?;
-                    let battery = self.ec_read_with_dirty(&method, 16)?;
+                    self.ec_trigger_read_burst(&method, 15, 2)?;
+                    let flags = Self::ec_read_burst_byte(&method, 0)?;
+                    let battery = Self::ec_read_burst_byte(&method, 1)?;
                     PowerState {
                         ac_online: flags & 0x10 != 0,
                         battery_percent: battery.min(100),
@@ -1098,31 +1219,7 @@ impl Backend for WindowsBackend {
 
             let quick_cool = Self::index_read_locked(&method, 102).unwrap_or(0) == 1;
             let usb_charging = Self::smi_locked(&method, SmiPacket::read(3)).unwrap_or(0) == 1;
-
-            let mut gpu_code = self.ec_read_with_dirty(&method, 192)?;
-            let mut retries = 3;
-            while gpu_code > 3 && retries > 0 {
-                gpu_code = self.ec_read_with_dirty(&method, 192)?;
-                retries -= 1;
-            }
-            let gpu_mode = GpuMode::from_code(gpu_code);
-
             let auto_power_on = flags_112 & 0x04 != 0;
-            let fan_curve = Self::fan_curve_locked(&method, mode_code).unwrap_or_default();
-
-            let fan_sensitivity = if flags_112 & 0x20 == 0 {
-                FanSensitivity::Default
-            } else {
-                self.ec_read_with_dirty(&method, 200)
-                    .ok()
-                    .and_then(FanSensitivity::from_code)
-                    .unwrap_or(FanSensitivity::Default)
-            };
-
-            let ec_sleep = EcSleepState {
-                enabled: flags_112 & 0x08 != 0,
-                days: self.ec_read_with_dirty(&method, 202).unwrap_or(3),
-            };
 
             (
                 machine_info,

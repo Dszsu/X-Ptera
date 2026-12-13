@@ -1,9 +1,19 @@
-file(GLOB_RECURSE MD3_CORE_QML_FILES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
-    Controls/*.qml
-    Styles/*.qml
+# Only compile the MD3 controls actually used by YiLong 16X Control Center
+# (trims 28 unused QML controls, charts, pickers, and IconData.js from md3Core.lib & executable)
+set(MD3_CORE_QML_FILES
+    Controls/Button.qml
+    Controls/Card.qml
+    Controls/Chip.qml
+    Controls/ColorPicker.qml
+    Controls/Dialog.qml
+    Controls/IconButton.qml
+    Controls/Ripple.qml
+    Controls/SegmentedButton.qml
+    Controls/Slider.qml
+    Controls/Snackbar.qml
+    Controls/Switch.qml
+    Styles/Theme.qml
 )
-
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS Controls Styles)
 
 qt_add_library(md3Core STATIC)
 
@@ -30,25 +40,21 @@ qt_add_qml_module(md3Core
         ${MD3_CORE_QML_FILES}
     RESOURCES
         Styles/assets/MaterialIconsRound-Regular.otf
-        Styles/assets/IconData.js
 )
 
 set(MCU_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../3rdparty/material-color-utilities")
 target_include_directories(md3Core PRIVATE ${MCU_DIR})
 
+# Only compile the material-color-utilities modules needed by SchemeVibrant & Hct
 file(GLOB_RECURSE MCU_SOURCES
-    "${MCU_DIR}/blend/*.cc"
     "${MCU_DIR}/cam/*.cc"
     "${MCU_DIR}/contrast/*.cc"
     "${MCU_DIR}/dislike/*.cc"
     "${MCU_DIR}/dynamiccolor/*.cc"
     "${MCU_DIR}/palettes/*.cc"
-    "${MCU_DIR}/quantize/*.cc"
-    "${MCU_DIR}/scheme/*.cc"
-    "${MCU_DIR}/score/*.cc"
-    "${MCU_DIR}/temperature/*.cc"
     "${MCU_DIR}/utils/*.cc"
 )
+list(APPEND MCU_SOURCES "${MCU_DIR}/scheme/scheme_vibrant.cc")
 
 list(FILTER MCU_SOURCES EXCLUDE REGEX "_test\\.cc$")
 target_sources(md3Core PRIVATE ${MCU_SOURCES})

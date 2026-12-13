@@ -25,21 +25,21 @@ class BackendBridge : public QObject
     Q_PROPERTY(QString phase READ phase NOTIFY settingsChanged)
     Q_PROPERTY(bool dGpuOnline READ dGpuOnline NOTIFY settingsChanged)
 
-    // Fast live telemetry (in-process FFI, never resets user form controls)
-    Q_PROPERTY(QString mode READ mode NOTIFY telemetryChanged)
-    Q_PROPERTY(bool quickCool READ quickCool NOTIFY telemetryChanged)
+    // Fast live telemetry (in-process zero-JSON FFI, split signals to minimize QML binding churn)
+    Q_PROPERTY(QString mode READ mode NOTIFY modeStateChanged)
+    Q_PROPERTY(bool quickCool READ quickCool NOTIFY modeStateChanged)
     Q_PROPERTY(int cpuTemperature READ cpuTemperature NOTIFY telemetryChanged)
     Q_PROPERTY(int gpuTemperature READ gpuTemperature NOTIFY telemetryChanged)
     Q_PROPERTY(int cpuFan READ cpuFan NOTIFY telemetryChanged)
     Q_PROPERTY(int gpuFan READ gpuFan NOTIFY telemetryChanged)
-    Q_PROPERTY(int cpuFanMax READ cpuFanMax NOTIFY telemetryChanged)
-    Q_PROPERTY(int gpuFanMax READ gpuFanMax NOTIFY telemetryChanged)
-    Q_PROPERTY(int batteryPercent READ batteryPercent NOTIFY telemetryChanged)
-    Q_PROPERTY(bool acOnline READ acOnline NOTIFY telemetryChanged)
-    Q_PROPERTY(bool gpuAvailable READ gpuAvailable NOTIFY telemetryChanged)
-    Q_PROPERTY(QString gpuName READ gpuName NOTIFY telemetryChanged)
+    Q_PROPERTY(int cpuFanMax READ cpuFanMax NOTIFY gpuIdentityChanged)
+    Q_PROPERTY(int gpuFanMax READ gpuFanMax NOTIFY gpuIdentityChanged)
+    Q_PROPERTY(int batteryPercent READ batteryPercent NOTIFY powerStateChanged)
+    Q_PROPERTY(bool acOnline READ acOnline NOTIFY powerStateChanged)
+    Q_PROPERTY(bool gpuAvailable READ gpuAvailable NOTIFY gpuIdentityChanged)
+    Q_PROPERTY(QString gpuName READ gpuName NOTIFY gpuIdentityChanged)
     Q_PROPERTY(double gpuPowerWatts READ gpuPowerWatts NOTIFY telemetryChanged)
-    Q_PROPERTY(double gpuPowerLimitWatts READ gpuPowerLimitWatts NOTIFY telemetryChanged)
+    Q_PROPERTY(double gpuPowerLimitWatts READ gpuPowerLimitWatts NOTIFY gpuIdentityChanged)
     Q_PROPERTY(int gpuCoreClock READ gpuCoreClock NOTIFY telemetryChanged)
     Q_PROPERTY(int gpuMemClock READ gpuMemClock NOTIFY telemetryChanged)
     Q_PROPERTY(int gpuUtilization READ gpuUtilization NOTIFY telemetryChanged)
@@ -148,7 +148,7 @@ public:
     QString fanCurveAnomalyHint() const { return m_fanCurveAnomalyHint; }
 
     Q_INVOKABLE void refresh();
-    Q_INVOKABLE void refreshTelemetry();
+    Q_INVOKABLE void refreshTelemetry(bool includeGpuDetail = true);
     Q_INVOKABLE void setPerformanceMode(const QString &mode);
     Q_INVOKABLE void setPowerLimits(int spl, int sppt, int fppt, int tjmax, bool tjmaxEnabled);
     Q_INVOKABLE void setQuickCool(bool enabled);
@@ -172,6 +172,9 @@ public:
 
 signals:
     void telemetryChanged();
+    void modeStateChanged();
+    void powerStateChanged();
+    void gpuIdentityChanged();
     void settingsChanged();
     void busyChanged();
     void logChanged();

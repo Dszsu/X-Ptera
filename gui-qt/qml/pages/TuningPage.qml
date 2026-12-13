@@ -37,19 +37,24 @@ Controls.ScrollView {
         }
     }
 
-    // Dynamically adapt slider bounds to whatever CPU SKU EC reports (never clip high-TDP SKUs!)
+    // Dynamically adapt slider bounds to EC 01.09 firmware limits:
+    // - 0x9CFB Custom AC table clamps SPL >= 25W, sPPT >= 25W, fPPT >= 30W
+    // - 0x9C78 EC overheat emergency power-off threshold is active only when >= 86°C (<= 85°C ignored)
     readonly property int splMax: Math.min(200, Math.max(120, Math.ceil((Backend.spl + 10) / 10) * 10))
     readonly property int spptMax: Math.min(200, Math.max(140, Math.ceil((Backend.sppt + 10) / 10) * 10))
     readonly property int fpptMax: Math.min(200, Math.max(160, Math.ceil((Backend.fppt + 10) / 10) * 10))
-    readonly property int tjmaxMin: Math.max(75, Math.min(85, Backend.tjmax > 0 ? Backend.tjmax : 85))
-    readonly property int tjmaxMax: Math.min(105, Math.max(100, Backend.tjmax > 0 ? Backend.tjmax : 100))
+    readonly property int tjmaxMin: 86
+    readonly property int tjmaxMax: 105
 
     function syncFromBackend() {
         if (!powerDirty) {
-            if (!splSlider.pressed) draftSpl = Math.max(15, Math.min(splMax, Backend.spl || 65))
-            if (!spptSlider.pressed) draftSppt = Math.max(draftSpl, Math.min(spptMax, Backend.sppt || draftSpl))
-            if (!fpptSlider.pressed) draftFppt = Math.max(draftSppt, Math.min(fpptMax, Backend.fppt || draftSppt))
-            if (!tjmaxSlider.pressed) draftTjmax = Math.max(tjmaxMin, Math.min(tjmaxMax, Backend.tjmax || 95))
+            if (!splSlider.pressed) draftSpl = Math.max(25, Math.min(splMax, Backend.spl || 65))
+            if (!spptSlider.pressed) draftSppt = Math.max(Math.max(25, draftSpl), Math.min(spptMax, Backend.sppt || draftSpl))
+            if (!fpptSlider.pressed) draftFppt = Math.max(Math.max(30, draftSppt), Math.min(fpptMax, Backend.fppt || draftSppt))
+            if (!tjmaxSlider.pressed) {
+                var rawTj = Backend.tjmax
+                draftTjmax = (rawTj >= tjmaxMin && rawTj <= tjmaxMax) ? rawTj : 95
+            }
             draftTjmaxEnabled = Backend.tjmaxEnabled
         }
 
@@ -218,14 +223,14 @@ Controls.ScrollView {
                         spacing: 2
                         Text {
                             Layout.fillWidth: true
-                            text: "CPU 功耗墙与温度墙"
+                            text: "CPU 功耗墙与 TjMax 温度上限"
                             color: Theme.color.onSurfaceColor
                             font.pixelSize: 16
                             font.weight: Font.Bold
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: "自动维持 SPL ≤ sPPT ≤ fPPT 约束，拖动时实时联动防越界"
+                            text: "EC 固件下限 SPL/sPPT ≥ 25W、fPPT ≥ 30W，拖动时自动维持 SPL ≤ sPPT ≤ fPPT"
                             color: Theme.color.onSurfaceVariantColor
                             font.pixelSize: 12
                         }
@@ -279,12 +284,12 @@ Controls.ScrollView {
                             id: splSlider
                             Layout.fillWidth: true
                             controlled: true
-                            from: 15; to: page.splMax; stepSize: 1; snapMode: true
+                            from: 25; to: page.splMax; stepSize: 1; snapMode: true
                             value: page.draftSpl
                             onMovedTo: function(v) {
                                 page.draftSpl = Math.round(v)
                                 if (page.draftSppt < page.draftSpl) page.draftSppt = page.draftSpl
-                                if (page.draftFppt < page.draftSppt) page.draftFppt = page.draftSppt
+                                if (page.draftFppt < Math.max(30, page.draftSppt)) page.draftFppt = Math.max(30, page.draftSppt)
                                 page.powerDirty = true
                             }
                         }
@@ -308,12 +313,12 @@ Controls.ScrollView {
                             Layout.fillWidth: true
                             controlled: true
                             accentColor: Theme.color.primary
-                            from: 15; to: page.spptMax; stepSize: 1; snapMode: true
+                            from: 25; to: page.spptMax; stepSize: 1; snapMode: true
                             value: page.draftSppt
                             onMovedTo: function(v) {
                                 page.draftSppt = Math.round(v)
                                 if (page.draftSpl > page.draftSppt) page.draftSpl = page.draftSppt
-                                if (page.draftFppt < page.draftSppt) page.draftFppt = page.draftSppt
+                                if (page.draftFppt < Math.max(30, page.draftSppt)) page.draftFppt = Math.max(30, page.draftSppt)
                                 page.powerDirty = true
                             }
                         }
@@ -337,7 +342,7 @@ Controls.ScrollView {
                             Layout.fillWidth: true
                             controlled: true
                             accentColor: Theme.color.primary
-                            from: 15; to: page.fpptMax; stepSize: 1; snapMode: true
+                            from: 30; to: page.fpptMax; stepSize: 1; snapMode: true
                             value: page.draftFppt
                             onMovedTo: function(v) {
                                 page.draftFppt = Math.round(v)
@@ -351,49 +356,62 @@ Controls.ScrollView {
 
                 Rectangle { Layout.fillWidth: true; height: 1; color: Theme.color.outlineVariant }
 
-                // TjMax row (matches official ControlCenter TjMaxBtn + tjMax slider 85..100°C)
-                RowLayout {
+                // EC overheat emergency power-off threshold (`EC[198]` + `EC[112] bit 4`, active >= 86°C)
+                ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 18
+                    spacing: 4
 
-                    Switch {
-                        autoToggle: false
-                        checked: page.draftTjmaxEnabled
-                        text: "启用自定义 TjMax 温度墙"
-                        onToggled: function(next) {
-                            page.draftTjmaxEnabled = next
-                            page.powerDirty = true
-                        }
-                    }
-
-                    Slider {
-                        id: tjmaxSlider
+                    RowLayout {
                         Layout.fillWidth: true
-                        controlled: true
-                        accentColor: Theme.color.error
-                        from: page.tjmaxMin; to: page.tjmaxMax; stepSize: 1; snapMode: true
-                        value: page.draftTjmax
-                        enabled: page.draftTjmaxEnabled
-                        onMovedTo: function(v) {
-                            page.draftTjmax = Math.round(v)
-                            page.powerDirty = true
+                        spacing: 18
+
+                        Switch {
+                            autoToggle: false
+                            checked: page.draftTjmaxEnabled
+                            text: "启用自定义 TjMax"
+                            onToggled: function(next) {
+                                page.draftTjmaxEnabled = next
+                                page.powerDirty = true
+                            }
+                        }
+
+                        Slider {
+                            id: tjmaxSlider
+                            Layout.fillWidth: true
+                            controlled: true
+                            accentColor: Theme.color.error
+                            from: page.tjmaxMin; to: page.tjmaxMax; stepSize: 1; snapMode: true
+                            value: page.draftTjmax
+                            enabled: page.draftTjmaxEnabled
+                            onMovedTo: function(v) {
+                                page.draftTjmax = Math.round(v)
+                                page.powerDirty = true
+                            }
+                        }
+
+                        Rectangle {
+                            radius: 10
+                            color: page.draftTjmaxEnabled ? Theme.color.errorContainer : Theme.color.surfaceContainerHighest
+                            Behavior on color { ColorAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                            implicitHeight: 26
+                            implicitWidth: tjLbl.implicitWidth + 16
+                            Text {
+                                id: tjLbl
+                                anchors.centerIn: parent
+                                text: page.draftTjmax + " °C"
+                                color: page.draftTjmaxEnabled ? Theme.color.onErrorContainerColor : Theme.color.onSurfaceVariantColor
+                                font.pixelSize: 12
+                                font.weight: Font.Bold
+                            }
                         }
                     }
 
-                    Rectangle {
-                        radius: 10
-                        color: page.draftTjmaxEnabled ? Theme.color.errorContainer : Theme.color.surfaceContainerHighest
-                        Behavior on color { ColorAnimation { duration: 180; easing.type: Easing.OutCubic } }
-                        implicitHeight: 26
-                        implicitWidth: tjLbl.implicitWidth + 16
-                        Text {
-                            id: tjLbl
-                            anchors.centerIn: parent
-                            text: page.draftTjmax + " °C"
-                            color: page.draftTjmaxEnabled ? Theme.color.onErrorContainerColor : Theme.color.onSurfaceVariantColor
-                            font.pixelSize: 12
-                            font.weight: Font.Bold
-                        }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "EC 01.09 固件有效范围 86–105°C：CPU 温度持续达到设定 TjMax 时将由 EC 触发过热保护断电（关闭时默认 120°C），请结合负载谨慎设置。"
+                        color: page.draftTjmaxEnabled ? Theme.color.error : Theme.color.onSurfaceVariantColor
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
                     }
                 }
 
@@ -409,7 +427,7 @@ Controls.ScrollView {
                         onClicked: { page.powerDirty = false; page.fanDirty = false; Backend.refresh() }
                     }
                     Button {
-                        text: page.powerDirty ? "应用功耗与温度墙 *" : "应用功耗与温度墙"
+                        text: page.powerDirty ? "应用功耗与 TjMax *" : "应用功耗与 TjMax"
                         icon: "check"
                         type: "filled"
                         onClicked: {

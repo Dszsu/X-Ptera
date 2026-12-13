@@ -12,6 +12,16 @@ fn encodes_get_ssid_packet() {
 }
 
 #[test]
+fn encodes_get_fan_rpm_packets() {
+    let cpu = DoMethodPacket::from_command(DoMethodCommand::GetCpuFanRpm).encode();
+    assert_eq!(&cpu[..4], b"BYDL");
+    assert_eq!(&cpu[4..8], &8u32.to_le_bytes());
+    let gpu = DoMethodPacket::from_command(DoMethodCommand::GetGpuFanRpm).encode();
+    assert_eq!(&gpu[..4], b"BYDL");
+    assert_eq!(&gpu[4..8], &9u32.to_le_bytes());
+}
+
+#[test]
 fn encodes_ec_index_read() {
     let packet = MemIoPacket::port_read(0x0302, 96).encode();
     assert_eq!(&packet[..4], b"BYDL");

@@ -48,12 +48,25 @@ Rectangle {
         NumberAnimation { duration: 260; easing.type: Easing.OutCubic }
     }
 
-    NumberAnimation on animPhase {
-        from: 0.0
-        to: 1.0
-        duration: preview.isRainbowEffect ? 6000 : 3200
-        loops: Animation.Infinite
-        running: preview.visible && preview.lightEnabled && preview.effect !== "Always"
+    // Compute single shared border color once per frame instead of 52 JS Qt.rgba() calls across keycaps
+    readonly property color keyBorderColor: lightEnabled
+        ? Qt.rgba(glowColor.r, glowColor.g, glowColor.b, 0.35 + effectiveOpacity * 0.65)
+        : Qt.rgba(glowColor.r, glowColor.g, glowColor.b, 0.30)
+
+    readonly property bool shouldAnimate: preview.visible
+        && preview.lightEnabled
+        && preview.effect !== "Always"
+        && (!preview.Window.window || (preview.Window.window.visible && preview.Window.window.visibility !== Window.Minimized))
+
+    // Cap ambient keyboard preview to 30fps (instead of burning 240fps on high-refresh screens)
+    Timer {
+        interval: 33
+        repeat: true
+        running: preview.shouldAnimate
+        onTriggered: {
+            var step = preview.isRainbowEffect ? (33.0 / 6000.0) : (33.0 / 3200.0)
+            preview.animPhase = (preview.animPhase + step) % 1.0
+        }
     }
 
     Rectangle {
@@ -86,9 +99,7 @@ Rectangle {
                         radius: 5
                         color: "#1B212C"
                         border.width: preview.lightEnabled ? 1.4 : 1
-                        border.color: preview.lightEnabled
-                            ? Qt.rgba(preview.glowColor.r, preview.glowColor.g, preview.glowColor.b, 0.35 + preview.effectiveOpacity * 0.65)
-                            : Qt.rgba(preview.glowColor.r, preview.glowColor.g, preview.glowColor.b, 0.30)
+                        border.color: preview.keyBorderColor
                     }
                 }
             }

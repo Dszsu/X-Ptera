@@ -57,12 +57,31 @@ Controls.ApplicationWindow {
         }
     }
 
-    // Fast in-process telemetry poll (auto-pauses when minimized; relaxes to 4s on secondary pages)
+    // Adaptive in-process zero-JSON telemetry poll:
+    // - Pauses completely when hidden/minimized (0% background CPU)
+    // - Skips NVML queries on secondary pages (Pages 1-3 don't display GPU clocks/wattage)
+    // - Relaxes interval to 5s when window is unfocused
     Timer {
-        interval: root.currentPage === 0 ? 2000 : 4000
+        interval: !root.active ? 5000 : (root.currentPage === 0 ? 2000 : 4000)
         running: Backend.ready && root.visible && root.visibility !== Window.Minimized
         repeat: true
-        onTriggered: Backend.refreshTelemetry()
+        onTriggered: Backend.refreshTelemetry(root.currentPage === 0)
+    }
+
+    onVisibleChanged: {
+        if (visible && Backend.ready) {
+            Backend.refreshTelemetry(root.currentPage === 0)
+        }
+    }
+    onVisibilityChanged: {
+        if (visible && visibility !== Window.Minimized && Backend.ready) {
+            Backend.refreshTelemetry(root.currentPage === 0)
+        }
+    }
+    onCurrentPageChanged: {
+        if (currentPage === 0 && Backend.ready && root.visible) {
+            Backend.refreshTelemetry(true)
+        }
     }
 
     Connections {

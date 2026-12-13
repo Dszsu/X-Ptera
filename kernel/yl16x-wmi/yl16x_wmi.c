@@ -51,6 +51,8 @@
 #define YL16X_DOMETHOD_GET_CPU_TEMP    3
 #define YL16X_DOMETHOD_GET_GPU_TEMP    4
 #define YL16X_DOMETHOD_GET_DGPU_STATUS 7
+#define YL16X_DOMETHOD_GET_CPU_FAN_RPM 8
+#define YL16X_DOMETHOD_GET_GPU_FAN_RPM 9
 #define YL16X_DOMETHOD_EN_MODE_EVT     12
 #define YL16X_DOMETHOD_EN_CAM_EVT      15
 #define YL16X_DOMETHOD_EN_MIC_EVT      18
@@ -276,49 +278,54 @@ static int yl16x_ec_write_locked(struct yl16x_wmi_data *data, u8 addr, u8 val)
 	return 0;
 }
 
+/* Mark EC eFlash NVRAM dirty (XRAM[0x08D0] = 0x78) for persistence on sleep/shutdown/mode-change */
 static int yl16x_notify_ec_locked(struct yl16x_wmi_data *data)
 {
 	return yl16x_ec_write_locked(data, 191, 120);
 }
 
-/* ---------------- Higher-level EC logic (matches official ControlCenter) ---------------- */
-
-static int yl16x_set_quick_cool_locked(struct yl16x_wmi_data *data, bool enabled)
+/* Wait for EC to clear BRAM[18] (0x2212) after a 0x9B/0x9C fan-table command */
+static void yl16x_wait_index_cmd_done_locked(struct yl16x_wmi_data *data)
 {
-	u8 mode = 1, cpu_target = 132, gpu_target = 141;
+	u8 cmd = 0;
+	int attempt;
+
+	for (attempt = 0; attempt < 25; attempt++) {
+		if (yl16x_index_read_locked(data, 18, &cmd) == 0 && cmd == 0)
+			return;
+		usleep_range(500, 1200);
+	}
+}
+
+/* Read exact 16-bit RPM via DSDT DoMethod(8)/(9) (BRAM[0x62..0x65]), fallback to EC[8]/[9] * 100 */
+static int yl16x_read_fan_rpm_locked(struct yl16x_wmi_data *data, int channel, u16 *rpm_out)
+{
+	u32 raw = 0;
+	u8 byte = 0;
 	int ret;
 
-	if (!enabled)
-		return yl16x_ec_write_locked(data, 65, 0);
-
-	ret = yl16x_index_read_locked(data, 96, &mode);
-	if (ret)
-		return ret;
-
-	switch (mode) {
-	case 0:
-	case 4:
-		cpu_target = 110;
-		gpu_target = 110;
-		break;
-	case 1:
-	case 5:
-		cpu_target = 132;
-		gpu_target = 141;
-		break;
-	default:
-		cpu_target = 156;
-		gpu_target = 176;
-		break;
+	if (yl16x_domethod_locked(data,
+				  channel == 0 ? YL16X_DOMETHOD_GET_CPU_FAN_RPM :
+						 YL16X_DOMETHOD_GET_GPU_FAN_RPM,
+				  &raw) == 0 &&
+	    raw <= 20000) {
+		*rpm_out = (u16)raw;
+		return 0;
 	}
 
-	ret = yl16x_ec_write_locked(data, 65, 1);
+	ret = yl16x_ec_read_locked(data, channel == 0 ? 8 : 9, &byte);
 	if (ret)
 		return ret;
-	ret = yl16x_ec_write_locked(data, 76, cpu_target);
-	if (ret)
-		return ret;
-	return yl16x_ec_write_locked(data, 77, gpu_target);
+	*rpm_out = (u16)byte * 100;
+	return 0;
+}
+
+/* ---------------- Higher-level EC logic (verified against EC 01.09 firmware) ---------------- */
+
+/* EC 01.09 (0x8A39) drives full-curve cooling solely via EC[65] (BRAM[102] = 0x2266) */
+static int yl16x_set_quick_cool_locked(struct yl16x_wmi_data *data, bool enabled)
+{
+	return yl16x_ec_write_locked(data, 65, enabled ? 1 : 0);
 }
 
 static u8 yl16x_safe_mode_for_power(u8 req, bool ac_online)
@@ -336,7 +343,7 @@ static u8 yl16x_safe_mode_for_power(u8 req, bool ac_online)
 
 static int yl16x_set_mode_locked(struct yl16x_wmi_data *data, u8 req_mode)
 {
-	u8 pwr_flags = 0, en = 0, qcool = 0, flags112 = 0;
+	u8 pwr_flags = 0, flags112 = 0;
 	bool ac_online = true;
 	u8 safe_mode;
 	int ret;
@@ -346,12 +353,7 @@ static int yl16x_set_mode_locked(struct yl16x_wmi_data *data, u8 req_mode)
 
 	safe_mode = yl16x_safe_mode_for_power(req_mode, ac_online);
 
-	ret = yl16x_index_read_locked(data, 112, &en);
-	if (ret)
-		return ret;
-	ret = yl16x_index_write_locked(data, 112, en | 0x01);
-	if (ret)
-		return ret;
+	/* Write active mode to BRAM[96] (0x2260) and mark eFlash dirty; BRAM[112] is unused in EC 01.09 */
 	ret = yl16x_index_write_locked(data, 96, safe_mode);
 	if (ret)
 		return ret;
@@ -359,10 +361,7 @@ static int yl16x_set_mode_locked(struct yl16x_wmi_data *data, u8 req_mode)
 	if (ret)
 		return ret;
 
-	if (yl16x_index_read_locked(data, 102, &qcool) == 0 && qcool == 1)
-		yl16x_set_quick_cool_locked(data, true);
-
-	/* Clear custom TjMax & fan sensitivity bits when leaving Custom mode */
+	/* Clear custom overheat-cutoff (bit 4) & fan sensitivity (bit 5) when leaving Custom mode */
 	if (safe_mode != 3 && yl16x_ec_read_locked(data, 112, &flags112) == 0) {
 		u8 cleaned = flags112 & ~0x30;
 
@@ -403,7 +402,7 @@ static int yl16x_read_fan_curve_locked(struct yl16x_wmi_data *data, u8 mode,
 			if (ret)
 				return ret;
 
-			msleep(attempt == 0 ? 12 : 20);
+			yl16x_wait_index_cmd_done_locked(data);
 
 			for (offset = 0; offset < count; offset++) {
 				u8 base = (u8)(48 + offset * 9);
@@ -480,12 +479,11 @@ static int yl16x_write_fan_curve_locked(struct yl16x_wmi_data *data,
 		ret = yl16x_index_write_locked(data, 18, 156);
 		if (ret)
 			return ret;
-		ret = yl16x_ec_write_locked(data, 201, 121);
-		if (ret)
-			return ret;
+		yl16x_wait_index_cmd_done_locked(data);
 		yl16x_index_read_locked(data, 25, &dummy);
 	}
-	return 0;
+	/* Trigger 0x829C once after all 10 steps are written to reload live Custom fan RAM */
+	return yl16x_ec_write_locked(data, 201, 121);
 }
 
 /* ---------------- Standard Linux platform_profile ---------------- */
@@ -594,7 +592,6 @@ static int yl16x_hwmon_read(struct device *dev, enum hwmon_sensor_types type,
 {
 	struct yl16x_wmi_data *data = dev_get_drvdata(dev);
 	u32 raw = 0;
-	u8 byte = 0;
 	int ret = 0;
 
 	if (type == hwmon_temp && attr == hwmon_temp_input) {
@@ -611,12 +608,14 @@ static int yl16x_hwmon_read(struct device *dev, enum hwmon_sensor_types type,
 	}
 
 	if (type == hwmon_fan && attr == hwmon_fan_input) {
+		u16 rpm = 0;
+
 		mutex_lock(&data->lock);
-		ret = yl16x_ec_read_locked(data, channel == 0 ? 8 : 9, &byte);
+		ret = yl16x_read_fan_rpm_locked(data, channel, &rpm);
 		mutex_unlock(&data->lock);
 		if (ret)
 			return ret;
-		*val = (long)byte * 100L;
+		*val = (long)rpm;
 		return 0;
 	}
 
@@ -685,13 +684,14 @@ static ssize_t telemetry_show(struct device *dev, struct device_attribute *attr,
 {
 	struct yl16x_wmi_data *data = dev_get_drvdata(dev);
 	u32 cpu_t = 0, gpu_t = 0, dgpu_st = 0;
-	u8 cpu_fan = 0, gpu_fan = 0, mode = 1, qcool = 0;
+	u16 cpu_rpm = 0, gpu_rpm = 0;
+	u8 mode = 1, qcool = 0;
 
 	mutex_lock(&data->lock);
 	yl16x_domethod_locked(data, YL16X_DOMETHOD_GET_CPU_TEMP, &cpu_t);
 	yl16x_domethod_locked(data, YL16X_DOMETHOD_GET_GPU_TEMP, &gpu_t);
-	yl16x_ec_read_locked(data, 8, &cpu_fan);
-	yl16x_ec_read_locked(data, 9, &gpu_fan);
+	yl16x_read_fan_rpm_locked(data, 0, &cpu_rpm);
+	yl16x_read_fan_rpm_locked(data, 1, &gpu_rpm);
 	yl16x_index_read_locked(data, 96, &mode);
 	yl16x_index_read_locked(data, 102, &qcool);
 	yl16x_domethod_locked(data, YL16X_DOMETHOD_GET_DGPU_STATUS, &dgpu_st);
@@ -699,7 +699,7 @@ static ssize_t telemetry_show(struct device *dev, struct device_attribute *attr,
 
 	return sysfs_emit(buf, "%u %u %u %u %u %u %u %u %u\n",
 			  cpu_t & 0xff, gpu_t & 0xff,
-			  (u32)cpu_fan * 100, (u32)gpu_fan * 100,
+			  cpu_rpm, gpu_rpm,
 			  data->cpu_max_rpm, data->gpu_max_rpm,
 			  mode, qcool == 1 ? 1 : 0, dgpu_st == 1 ? 1 : 0);
 }
@@ -808,8 +808,14 @@ static ssize_t power_limits_store(struct device *dev, struct device_attribute *a
 
 	if (sscanf(buf, "%u %u %u %u %u", &spl, &sppt, &fppt, &tjmax, &tj_en) != 5)
 		return -EINVAL;
-	if (spl < 15 || fppt > 200 || spl > sppt || sppt > fppt || tjmax < 75 || tjmax > 105)
+	if (spl < 25 || sppt < 25 || fppt < 30 || fppt > 200 || spl > sppt || sppt > fppt)
 		return -EINVAL;
+	if (tj_en) {
+		if (tjmax < 86 || tjmax > 105)
+			return -EINVAL;
+	} else if (tjmax > 120) {
+		return -EINVAL;
+	}
 
 	mutex_lock(&data->lock);
 	ret = yl16x_ec_read_locked(data, 112, &flags);
@@ -817,12 +823,8 @@ static ssize_t power_limits_store(struct device *dev, struct device_attribute *a
 		flags = tj_en ? (flags | 0x10) : (flags & ~0x10);
 		ret = yl16x_ec_write_locked(data, 112, flags);
 	}
-	if (!ret)
-		ret = yl16x_notify_ec_locked(data);
-	if (!ret)
+	if (!ret && (tj_en || (tjmax >= 86 && tjmax <= 120)))
 		ret = yl16x_ec_write_locked(data, 198, (u8)tjmax);
-	if (!ret)
-		ret = yl16x_notify_ec_locked(data);
 	if (!ret)
 		ret = yl16x_ec_write_locked(data, 195, (u8)spl);
 	if (!ret)
@@ -1017,11 +1019,12 @@ static ssize_t fan_sensitivity_show(struct device *dev, struct device_attribute 
 	if (ret)
 		return ret;
 
+	/* EC 01.09 (0x87E5/0x92F4) adds EC[200] directly to PWM duty/tick: 1=Slow, 3=Fast */
 	if (flags & 0x20) {
 		if (code == 1)
-			label = "fast";
-		else if (code == 3)
 			label = "slow";
+		else if (code == 3)
+			label = "fast";
 	}
 	return sysfs_emit(buf, "%s\n", label);
 }
@@ -1036,10 +1039,10 @@ static ssize_t fan_sensitivity_store(struct device *dev, struct device_attribute
 
 	if (sysfs_streq(buf, "default")) {
 		custom = false;
-	} else if (sysfs_streq(buf, "fast")) {
+	} else if (sysfs_streq(buf, "slow")) {
 		custom = true;
 		code = 1;
-	} else if (sysfs_streq(buf, "slow")) {
+	} else if (sysfs_streq(buf, "fast")) {
 		custom = true;
 		code = 3;
 	} else {
@@ -1085,7 +1088,8 @@ static ssize_t ec_sleep_store(struct device *dev, struct device_attribute *attr,
 	u8 flags = 0;
 	int ret;
 
-	if (sscanf(buf, "%u %u", &en, &days) != 2 || days < 1 || days > 30)
+	/* EC 01.09 (0xD1C7) accepts 1..60 days (values outside 1..60 fall back to 3) */
+	if (sscanf(buf, "%u %u", &en, &days) != 2 || (en && (days < 1 || days > 60)))
 		return -EINVAL;
 
 	mutex_lock(&data->lock);
@@ -1207,10 +1211,21 @@ static int yl16x_wmi_probe(struct wmi_device *wdev, const void *context)
 	snprintf(data->phase, sizeof(data->phase), "%u.%u", p_hi, p_lo);
 	if (yl16x_domethod_locked(data, YL16X_DOMETHOD_GET_SSID, &ssid) == 0)
 		data->ssid = (u16)(ssid & 0xffff);
-	if (yl16x_ec_read_locked(data, 6, &cmax) == 0)
-		data->cpu_max_rpm = (u16)cmax * 100;
-	if (yl16x_ec_read_locked(data, 7, &gmax) == 0)
-		data->gpu_max_rpm = (u16)gmax * 100;
+	/* Probe immutable hardware max fan RPM from Performance ROM step 9 (EC[6]/[7] shift with mode) */
+	if (yl16x_index_write_locked(data, 19, 2) == 0 &&
+	    yl16x_index_write_locked(data, 20, 9) == 0 &&
+	    yl16x_index_write_locked(data, 18, 155) == 0) {
+		yl16x_wait_index_cmd_done_locked(data);
+		yl16x_index_read_locked(data, 48, &cmax);
+		yl16x_index_read_locked(data, 49, &gmax);
+		yl16x_index_write_locked(data, 25, 0);
+	}
+	if (cmax < 20)
+		yl16x_ec_read_locked(data, 6, &cmax);
+	if (gmax < 20)
+		yl16x_ec_read_locked(data, 7, &gmax);
+	data->cpu_max_rpm = (u16)cmax * 100;
+	data->gpu_max_rpm = (u16)gmax * 100;
 
 	/* Ensure firmware hotkey WMI events are enabled */
 	yl16x_domethod_locked(data, YL16X_DOMETHOD_EN_MODE_EVT, NULL);

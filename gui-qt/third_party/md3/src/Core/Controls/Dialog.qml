@@ -1,6 +1,5 @@
 ﻿import QtQuick
 import QtQuick.Layouts
-import QtQuick.Effects
 import md3.Core
 Item {
     id: control
@@ -269,15 +268,14 @@ Item {
                 }
             }
             
-            // Shadow (MultiEffect)
-            MultiEffect {
-                source: dialogContainer
+            // Lightweight zero-FBO elevation halo behind dialog
+            Rectangle {
                 anchors.fill: dialogContainer
-                shadowEnabled: true
-                shadowColor: Theme.color.shadow
-                shadowBlur: 12
-                shadowVerticalOffset: 4
-                shadowOpacity: 0.3
+                anchors.margins: -3
+                anchors.topMargin: 2
+                anchors.bottomMargin: -6
+                radius: 31
+                color: StyleManager.isDarkTheme ? "#44000000" : "#24000000"
                 z: -1
             }
         }

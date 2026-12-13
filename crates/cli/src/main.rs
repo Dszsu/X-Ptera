@@ -36,9 +36,11 @@ enum Commands {
         sppt: u8,
         #[arg(long)]
         fppt: u8,
+        /// Custom TjMax threshold in C (EC 01.09 effective range 86..=105 when enabled)
         #[arg(long, default_value_t = 95)]
         tjmax: u8,
-        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        /// Enable custom TjMax thermal cutoff (EC[112] bit 4)
+        #[arg(long, default_value_t = false, action = clap::ArgAction::Set)]
         tjmax_enabled: bool,
         #[arg(long)]
         allow_power_write: bool,

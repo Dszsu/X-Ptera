@@ -131,14 +131,22 @@ pub struct PowerLimits {
 }
 
 impl PowerLimits {
+    /// Validate power limits & EC overheat cutoff against verified EC 01.09 firmware bounds:
+    /// - `0x9CFB` (Custom mode AC table): SPL >= 25W, sPPT >= 25W, fPPT >= 30W (<= 200W).
+    /// - `0x9C78` (`EC[198]` + `EC[112]` bit 4): EC emergency overheat hard power-off threshold,
+    ///   only active when enabled and >= 86°C (`> 0x55`); boot `0x9B4E` defaults `< 81` to 120°C.
     pub fn validate(&self) -> CoreResult<()> {
-        if self.spl < 15 || self.fppt > 200 {
+        if self.spl < 25 || self.sppt < 25 || self.fppt < 30 || self.fppt > 200 {
             return Err(CoreError::InvalidArgument);
         }
         if self.spl > self.sppt || self.sppt > self.fppt {
             return Err(CoreError::InvalidArgument);
         }
-        if self.tjmax < 75 || self.tjmax > 105 {
+        if self.tjmax_enabled {
+            if self.tjmax < 86 || self.tjmax > 105 {
+                return Err(CoreError::InvalidArgument);
+            }
+        } else if self.tjmax > 120 {
             return Err(CoreError::InvalidArgument);
         }
         Ok(())
@@ -285,19 +293,22 @@ pub enum FanSensitivity {
 }
 
 impl FanSensitivity {
+    /// EC 01.09 (`0x87E5`/`0x8A39`/`0x92F4`) adds/subtracts `EC[200]` (`0x08F0`) directly
+    /// to PWM duty per control tick when `mode == 3` and `EC[112] & 0x20` is set:
+    /// `1` = +1 PWM step/tick (Slow), `3` = +3 PWM steps/tick (Fast), `0` = Default (1/tick).
     pub const fn code(self) -> u8 {
         match self {
             Self::Default => 0,
-            Self::Fast => 1,
-            Self::Slow => 3,
+            Self::Slow => 1,
+            Self::Fast => 3,
         }
     }
 
     pub fn from_code(code: u8) -> Option<Self> {
         match code {
             0 => Some(Self::Default),
-            1 => Some(Self::Fast),
-            3 => Some(Self::Slow),
+            1 => Some(Self::Slow),
+            3 => Some(Self::Fast),
             _ => None,
         }
     }
@@ -315,6 +326,16 @@ impl FanSensitivity {
 pub struct EcSleepState {
     pub enabled: bool,
     pub days: u8,
+}
+
+impl EcSleepState {
+    /// EC 01.09 (`0xD1C7`) accepts `1..=60` days (values `0` or `>= 61` fall back to 3 days).
+    pub fn validate(&self) -> CoreResult<()> {
+        if self.enabled && !(1..=60).contains(&self.days) {
+            return Err(CoreError::InvalidArgument);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -603,6 +624,11 @@ pub trait Backend: Send + Sync {
             quick_cool: self.quick_cool().unwrap_or(false),
             gpu_telemetry: self.gpu_telemetry().unwrap_or_default(),
         })
+    }
+
+    fn telemetry_with_options(&self, include_gpu_detail: bool) -> CoreResult<TelemetrySnapshot> {
+        let _ = include_gpu_detail;
+        self.telemetry()
     }
 
     fn status(&self) -> CoreResult<SystemStatus> {

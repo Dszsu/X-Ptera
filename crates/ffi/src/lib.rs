@@ -120,6 +120,79 @@ pub unsafe extern "C" fn yl16x_status_json(
     }
 }
 
+#[repr(C)]
+pub struct Yl16xTelemetryRaw {
+    pub performance_mode_code: u8,
+    pub quick_cool: u8,
+    pub cpu_temperature: u8,
+    pub gpu_temperature: u8,
+    pub battery_percent: u8,
+    pub ac_online: u8,
+    pub gpu_available: u8,
+    pub gpu_utilization: u8,
+    pub cpu_rpm: u16,
+    pub gpu_rpm: u16,
+    pub cpu_max_rpm: u16,
+    pub gpu_max_rpm: u16,
+    pub gpu_core_clock_mhz: u32,
+    pub gpu_mem_clock_mhz: u32,
+    pub gpu_power_watts: f32,
+    pub gpu_power_limit_watts: f32,
+    pub gpu_name: [c_char; 96],
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn yl16x_telemetry_raw(
+    handle: *mut Yl16xHandle,
+    include_gpu_detail: bool,
+    out: *mut Yl16xTelemetryRaw,
+    err_out: *mut *mut c_char,
+) -> i32 {
+    clear_out(err_out);
+    let Some(h) = handle.as_ref() else {
+        write_err(err_out, "null handle");
+        return -1;
+    };
+    if out.is_null() {
+        write_err(err_out, "null telemetry output");
+        return -1;
+    }
+    match h.backend.telemetry_with_options(include_gpu_detail) {
+        Ok(t) => {
+            let mut raw = Yl16xTelemetryRaw {
+                performance_mode_code: t.performance_mode.code(),
+                quick_cool: u8::from(t.quick_cool),
+                cpu_temperature: t.thermal_state.cpu_temperature,
+                gpu_temperature: t.thermal_state.gpu_temperature,
+                battery_percent: t.power_state.battery_percent,
+                ac_online: u8::from(t.power_state.ac_online),
+                gpu_available: u8::from(t.gpu_telemetry.available),
+                gpu_utilization: t.gpu_telemetry.utilization_percent.min(255) as u8,
+                cpu_rpm: t.fan_state.cpu_rpm,
+                gpu_rpm: t.fan_state.gpu_rpm,
+                cpu_max_rpm: t.fan_state.cpu_max_rpm,
+                gpu_max_rpm: t.fan_state.gpu_max_rpm,
+                gpu_core_clock_mhz: t.gpu_telemetry.graphics_clock_mhz,
+                gpu_mem_clock_mhz: t.gpu_telemetry.memory_clock_mhz,
+                gpu_power_watts: t.gpu_telemetry.power_watts,
+                gpu_power_limit_watts: t.gpu_telemetry.power_limit_watts,
+                gpu_name: [0; 96],
+            };
+            let name_bytes = t.gpu_telemetry.name.as_bytes();
+            let copy_len = name_bytes.len().min(raw.gpu_name.len() - 1);
+            for i in 0..copy_len {
+                raw.gpu_name[i] = name_bytes[i] as c_char;
+            }
+            *out = raw;
+            0
+        }
+        Err(err) => {
+            write_err(err_out, &err.to_string());
+            -1
+        }
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn yl16x_telemetry_json(
     handle: *mut Yl16xHandle,

@@ -1,5 +1,4 @@
 ﻿import QtQuick
-import QtQuick.Effects
 import md3.Core
 Item {
     id: control
@@ -105,31 +104,24 @@ Item {
         return _elevation.level0
     }
 
-    // Shadow Source (Background color & shape)
+    // Zero-FBO lightweight elevation rim (replaces heavy MultiEffect shadow FBO)
+    Rectangle {
+        anchors.fill: parent
+        anchors.topMargin: 2
+        anchors.bottomMargin: -2
+        radius: _shape.cornerFull
+        visible: elevationLevel > 0
+        color: StyleManager.isDarkTheme ? "#26000000" : "#18000000"
+        z: -1
+    }
+
+    // Background color & shape
     Rectangle {
         id: shadowSource
         anchors.fill: parent
         radius: _shape.cornerFull
         color: containerColor
-        visible: elevationLevel === 0 // Hide when elevated (MultiEffect renders it)
         Behavior on color { ColorAnimation { duration: 200; easing.type: Easing.OutCubic } }
-    }
-
-    // Shadow Effect (Only visible when elevated)
-    MultiEffect {
-        anchors.fill: shadowSource
-        source: shadowSource
-        visible: elevationLevel > 0
-        
-        shadowEnabled: true
-        shadowColor: _colors.shadow
-        shadowBlur: elevationLevel * 0.06 // Reduced multiplier for subtler shadow (was 0.1)
-        shadowVerticalOffset: elevationLevel * 1.5 // Reduced offset (was 2)
-        shadowOpacity: 0.15 + (elevationLevel * 0.04) // Reduced opacity (was 0.2 + ...)
-        blurMax: 32
-        
-        // Ensure shadow is drawn behind the source visually (although MultiEffect draws both)
-        z: -1
     }
 
     // Container

@@ -512,6 +512,7 @@ impl Backend for LinuxBackend {
     }
 
     fn set_ec_sleep(&self, state: EcSleepState) -> CoreResult<()> {
+        state.validate()?;
         let payload = format!("{} {}", u8::from(state.enabled), state.days);
         sysfs::write_attr(&self.wmi_dir, "ec_sleep", &payload)?;
 
@@ -537,10 +538,14 @@ impl Backend for LinuxBackend {
     }
 
     fn telemetry(&self) -> CoreResult<TelemetrySnapshot> {
+        self.telemetry_with_options(true)
+    }
+
+    fn telemetry_with_options(&self, include_gpu_detail: bool) -> CoreResult<TelemetrySnapshot> {
         let t = self.read_raw_telemetry()?;
         let performance_mode = PerformanceMode::from_code(t.mode_code)
             .unwrap_or(PerformanceMode::Balanced);
-        let gpu_telemetry = if t.dgpu_online {
+        let gpu_telemetry = if t.dgpu_online && include_gpu_detail {
             self.nvml.query()
         } else {
             GpuTelemetry::default()

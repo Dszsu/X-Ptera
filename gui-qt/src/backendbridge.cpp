@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 #ifdef Q_OS_WINDOWS
@@ -27,10 +29,44 @@
 
 namespace {
 
+struct Yl16xTelemetryRaw {
+    uint8_t performance_mode_code;
+    uint8_t quick_cool;
+    uint8_t cpu_temperature;
+    uint8_t gpu_temperature;
+    uint8_t battery_percent;
+    uint8_t ac_online;
+    uint8_t gpu_available;
+    uint8_t gpu_utilization;
+    uint16_t cpu_rpm;
+    uint16_t gpu_rpm;
+    uint16_t cpu_max_rpm;
+    uint16_t gpu_max_rpm;
+    uint32_t gpu_core_clock_mhz;
+    uint32_t gpu_mem_clock_mhz;
+    float gpu_power_watts;
+    float gpu_power_limit_watts;
+    char gpu_name[96];
+};
+
+static QString modeNameFromCode(uint8_t code)
+{
+    switch (code) {
+    case 0: return QStringLiteral("Quiet");
+    case 1: return QStringLiteral("Balanced");
+    case 2: return QStringLiteral("Performance");
+    case 3: return QStringLiteral("Custom");
+    case 4: return QStringLiteral("QuietBattery");
+    case 5: return QStringLiteral("BalancedBattery");
+    default: return QString();
+    }
+}
+
 using FnFreeString = void (*)(char *);
 using FnOpen = void *(*)(char **);
 using FnClose = void (*)(void *);
 using FnJsonQuery = int (*)(void *, char **, char **);
+using FnTelemetryRaw = int (*)(void *, bool, Yl16xTelemetryRaw *, char **);
 using FnSetStr = int (*)(void *, const char *, char **);
 using FnSetBool = int (*)(void *, bool, char **);
 using FnSetPower = int (*)(void *, uint8_t, uint8_t, uint8_t, uint8_t, bool, char **);
@@ -49,6 +85,7 @@ struct FfiApi {
     FnClose close = nullptr;
     FnJsonQuery status_json = nullptr;
     FnJsonQuery telemetry_json = nullptr;
+    FnTelemetryRaw telemetry_raw = nullptr;
     FnSetStr set_mode = nullptr;
     FnSetBool set_quick_cool = nullptr;
     FnSetPower set_power_limits = nullptr;
@@ -116,6 +153,7 @@ struct FfiApi {
             close = reinterpret_cast<FnClose>(lib.resolve("yl16x_close"));
             status_json = reinterpret_cast<FnJsonQuery>(lib.resolve("yl16x_status_json"));
             telemetry_json = reinterpret_cast<FnJsonQuery>(lib.resolve("yl16x_telemetry_json"));
+            telemetry_raw = reinterpret_cast<FnTelemetryRaw>(lib.resolve("yl16x_telemetry_raw"));
             set_mode = reinterpret_cast<FnSetStr>(lib.resolve("yl16x_set_mode"));
             set_quick_cool = reinterpret_cast<FnSetBool>(lib.resolve("yl16x_set_quick_cool"));
             set_power_limits = reinterpret_cast<FnSetPower>(lib.resolve("yl16x_set_power_limits"));
@@ -294,6 +332,16 @@ class FfiWorker : public QObject
     Q_OBJECT
 public:
     FfiApi api;
+    QElapsedTimer officialCheckTimer;
+    bool lastOfficialRunning = false;
+
+    bool checkOfficialRunning(bool force) {
+        if (force || !officialCheckTimer.isValid() || officialCheckTimer.elapsed() >= 30000) {
+            lastOfficialRunning = isOfficialControlCenterRunning();
+            officialCheckTimer.restart();
+        }
+        return lastOfficialRunning;
+    }
 };
 
 BackendBridge::BackendBridge(QObject *parent)
@@ -338,7 +386,7 @@ void BackendBridge::refresh()
                 err = m_worker->api.takeString(cerr);
             }
         }
-        const bool officialRunning = isOfficialControlCenterRunning();
+        const bool officialRunning = m_worker->checkOfficialRunning(true);
         QMetaObject::invokeMethod(this, [this, ok, json, err, officialRunning]() {
             updateOfficialAppRunning(officialRunning);
             if (ok) {
@@ -354,30 +402,100 @@ void BackendBridge::refresh()
     }, Qt::QueuedConnection);
 }
 
-void BackendBridge::refreshTelemetry()
+void BackendBridge::refreshTelemetry(bool includeGpuDetail)
 {
     if (m_inflightWrites > 0 || m_telemetryPending.exchange(true)) {
         return;
     }
-    QMetaObject::invokeMethod(m_worker, [this]() {
+    QMetaObject::invokeMethod(m_worker, [this, includeGpuDetail]() {
         QString err;
-        QByteArray json;
         bool ok = false;
+        bool usedRaw = false;
+        Yl16xTelemetryRaw raw{};
+        QByteArray json;
         if (m_worker->api.ensureOpen(err)) {
-            char *out = nullptr;
             char *cerr = nullptr;
-            if (m_worker->api.telemetry_json(m_worker->api.handle, &out, &cerr) == 0) {
-                json = m_worker->api.takeBytes(out);
-                ok = true;
+            if (m_worker->api.telemetry_raw) {
+                if (m_worker->api.telemetry_raw(m_worker->api.handle, includeGpuDetail, &raw, &cerr) == 0) {
+                    ok = true;
+                    usedRaw = true;
+                } else {
+                    m_worker->api.takeString(cerr);
+                }
+            } else {
+                char *out = nullptr;
+                if (m_worker->api.telemetry_json(m_worker->api.handle, &out, &cerr) == 0) {
+                    json = m_worker->api.takeBytes(out);
+                    ok = true;
+                } else {
+                    m_worker->api.takeString(cerr);
+                }
             }
         }
-        const bool officialRunning = isOfficialControlCenterRunning();
-        QMetaObject::invokeMethod(this, [this, ok, json, officialRunning]() {
+        const bool officialRunning = m_worker->checkOfficialRunning(false);
+        QMetaObject::invokeMethod(this, [this, ok, usedRaw, raw, includeGpuDetail, json, officialRunning]() {
             m_telemetryPending.store(false);
             updateOfficialAppRunning(officialRunning);
             // Ignore stale telemetry if a user write is currently in-flight
             if (ok && m_inflightWrites == 0) {
-                parseTelemetry(json);
+                if (usedRaw) {
+                    const QString prevMode = m_mode;
+                    const QString nextMode = modeNameFromCode(raw.performance_mode_code);
+                    const bool nextQuickCool = raw.quick_cool != 0;
+                    const bool modeChanged = (!nextMode.isEmpty() && nextMode != m_mode) || (nextQuickCool != m_quickCool);
+                    if (!nextMode.isEmpty()) m_mode = nextMode;
+                    m_quickCool = nextQuickCool;
+
+                    const bool nextAc = raw.ac_online != 0;
+                    const int nextBat = static_cast<int>(raw.battery_percent);
+                    const bool pwrChanged = (nextAc != m_acOnline) || (nextBat != m_batteryPercent);
+                    m_acOnline = nextAc;
+                    m_batteryPercent = nextBat;
+
+                    bool gpuIdChanged = false;
+                    if (raw.cpu_max_rpm > 0 && static_cast<int>(raw.cpu_max_rpm) != m_cpuFanMax) {
+                        m_cpuFanMax = static_cast<int>(raw.cpu_max_rpm);
+                        gpuIdChanged = true;
+                    }
+                    if (raw.gpu_max_rpm > 0 && static_cast<int>(raw.gpu_max_rpm) != m_gpuFanMax) {
+                        m_gpuFanMax = static_cast<int>(raw.gpu_max_rpm);
+                        gpuIdChanged = true;
+                    }
+
+                    m_cpuTemperature = static_cast<int>(raw.cpu_temperature);
+                    m_gpuTemperature = static_cast<int>(raw.gpu_temperature);
+                    m_cpuFan = static_cast<int>(raw.cpu_rpm);
+                    m_gpuFan = static_cast<int>(raw.gpu_rpm);
+
+                    if (includeGpuDetail) {
+                        const bool nextAvail = raw.gpu_available != 0;
+                        const QString nextName = QString::fromUtf8(raw.gpu_name, static_cast<qsizetype>(strnlen(raw.gpu_name, sizeof(raw.gpu_name))));
+                        const double nextLim = static_cast<double>(raw.gpu_power_limit_watts);
+                        if (nextAvail != m_gpuAvailable || nextName != m_gpuName || std::abs(nextLim - m_gpuPowerLimitWatts) > 0.05) {
+                            m_gpuAvailable = nextAvail;
+                            m_gpuName = nextName;
+                            m_gpuPowerLimitWatts = nextLim;
+                            gpuIdChanged = true;
+                        }
+                        m_gpuPowerWatts = static_cast<double>(raw.gpu_power_watts);
+                        m_gpuCoreClock = static_cast<int>(raw.gpu_core_clock_mhz);
+                        m_gpuMemClock = static_cast<int>(raw.gpu_mem_clock_mhz);
+                        m_gpuUtilization = static_cast<int>(raw.gpu_utilization);
+                    }
+
+                    pushTempHistory(m_cpuTemperature, m_gpuTemperature);
+
+                    if (modeChanged) emit modeStateChanged();
+                    if (pwrChanged) emit powerStateChanged();
+                    if (gpuIdChanged) emit gpuIdentityChanged();
+                    emit telemetryChanged();
+
+                    if (!prevMode.isEmpty() && m_mode != prevMode) {
+                        refresh();
+                    }
+                } else {
+                    parseTelemetry(json);
+                }
             }
         }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);
@@ -466,14 +584,14 @@ void BackendBridge::setPerformanceMode(const QString &mode)
     } else if (mode == "custom") {
         m_mode = "Custom";
     }
-    emit telemetryChanged();
+    emit modeStateChanged();
 
     const QByteArray modeUtf8 = mode.toUtf8();
     dispatchOptimisticWrite(
         "set-mode " + mode,
         [this, prevMode]() {
             m_mode = prevMode;
-            emit telemetryChanged();
+            emit modeStateChanged();
         },
         [this, modeUtf8](void *h, char **cerr) {
             return m_worker->api.set_mode(h, modeUtf8.constData(), cerr);
@@ -514,13 +632,13 @@ void BackendBridge::setQuickCool(bool enabled)
 {
     const bool prev = m_quickCool;
     m_quickCool = enabled;
-    emit telemetryChanged();
+    emit modeStateChanged();
 
     dispatchOptimisticWrite(
         enabled ? "quick-cool on" : "quick-cool off",
         [this, prev]() {
             m_quickCool = prev;
-            emit telemetryChanged();
+            emit modeStateChanged();
         },
         [this, enabled](void *h, char **cerr) {
             return m_worker->api.set_quick_cool(h, enabled, cerr);
@@ -858,7 +976,8 @@ void BackendBridge::setEcSleep(bool enabled, int days)
 {
     const bool prevEn = m_ecSleepEnabled;
     const int prevDays = m_ecSleepDays;
-    const uint8_t d = static_cast<uint8_t>(std::clamp(days, 1, 30));
+    // EC 01.09 (0xD1C7) accepts 1..60 days (values outside 1..60 fall back to 3)
+    const uint8_t d = static_cast<uint8_t>(std::clamp(days, 1, 60));
 
     m_ecSleepEnabled = enabled;
     m_ecSleepDays = static_cast<int>(d);
@@ -973,6 +1092,9 @@ void BackendBridge::parseTelemetry(const QByteArray &output)
     applyGpuTelemetry(gpu);
     pushTempHistory(m_cpuTemperature, m_gpuTemperature);
 
+    emit modeStateChanged();
+    emit powerStateChanged();
+    emit gpuIdentityChanged();
     emit telemetryChanged();
     if (!prevMode.isEmpty() && m_mode != prevMode) {
         // Switching modes changes EC fan table, RPM ceilings, and custom-mode state
@@ -1071,6 +1193,9 @@ void BackendBridge::parseStatus(const QByteArray &output)
     updateFanCurveAnomalyState(true);
     m_message = "ready";
     m_ready = true;
+    emit modeStateChanged();
+    emit powerStateChanged();
+    emit gpuIdentityChanged();
     emit telemetryChanged();
     emit settingsChanged();
 }

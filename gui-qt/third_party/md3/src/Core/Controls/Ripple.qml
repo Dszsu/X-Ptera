@@ -1,142 +1,58 @@
 import QtQuick
-import QtQuick.Effects
 import md3.Core
+
 MouseArea {
     id: root
-    
+
     property color rippleColor: Theme.color.onSurfaceColor
-    property real rippleOpacity: 0.12
+    property real rippleOpacity: 0.14
     property real clipRadius: 0
-    property alias clipTopLeftRadius: maskRect.topLeftRadius
-    property alias clipTopRightRadius: maskRect.topRightRadius
-    property alias clipBottomLeftRadius: maskRect.bottomLeftRadius
-    property alias clipBottomRightRadius: maskRect.bottomRightRadius
-    
+    property real clipTopLeftRadius: -1
+    property real clipTopRightRadius: -1
+    property real clipBottomLeftRadius: -1
+    property real clipBottomRightRadius: -1
+
     hoverEnabled: true
-    
-    // Lazy Mask for clipping: allocate GPU FBO ONLY during the ~300ms active ripple!
-    readonly property bool rippleActive: ripple.opacity > 0.001
 
-    Item {
-        id: mask
+    // Zero-FBO, Software & RHI friendly MD3 press ripple wash matching exact corner radii
+    Rectangle {
+        id: rippleWash
         anchors.fill: parent
-        layer.enabled: root.rippleActive
-        visible: false
-        
-        Rectangle {
-            id: maskRect
-            anchors.fill: parent
-            radius: root.clipRadius
-            color: "black"
-        }
-    }
-    
-    // Content containing the ripple
-    Item {
-        id: rippleContent
-        anchors.fill: parent
-        visible: false 
-        
-        Rectangle {
-            id: ripple
-            property real targetSize: Math.max(root.width, root.height) * 2.5
-            
-            width: size
-            height: size
-            radius: size / 2
-            color: root.rippleColor
-            opacity: 0
-            
-            property real size: 0
-            
-            // Center point
-            x: startX - width / 2
-            y: startY - height / 2
-            
-            property real startX: 0
-            property real startY: 0
-        }
-    }
-    
-    // Apply the mask only while animating -> ZERO idle FBO memory across 40+ controls
-    MultiEffect {
-        visible: root.rippleActive
-        source: root.rippleActive ? rippleContent : null
-        anchors.fill: parent
-        maskEnabled: true
-        maskSource: root.rippleActive ? mask : null
+        radius: root.clipRadius
+        topLeftRadius: root.clipTopLeftRadius >= 0 ? root.clipTopLeftRadius : root.clipRadius
+        topRightRadius: root.clipTopRightRadius >= 0 ? root.clipTopRightRadius : root.clipRadius
+        bottomLeftRadius: root.clipBottomLeftRadius >= 0 ? root.clipBottomLeftRadius : root.clipRadius
+        bottomRightRadius: root.clipBottomRightRadius >= 0 ? root.clipBottomRightRadius : root.clipRadius
+        color: root.rippleColor
+        opacity: 0
+        visible: opacity > 0.001
     }
 
-    ParallelAnimation {
-        id: anim
-        
-        NumberAnimation {
-            target: ripple
-            property: "size"
-            from: 0
-            to: ripple.targetSize
-            duration: 400
-            easing.type: Easing.OutQuart
-        }
-        
-        NumberAnimation {
-            target: ripple
-            property: "opacity"
-            from: root.rippleOpacity
-            to: 0
-            duration: 400
-            easing.type: Easing.InQuad
-        }
-    }
-    
-    // Separate opacity animation for press vs release? 
-    // Material ripple: 
-    // 1. Press: Expands to fill, opacity stays.
-    // 2. Release: Fades out.
-    
-    // Let's implement a better state-based or signal-based animation
-    
-    PropertyAnimation {
-        id: expandAnim
-        target: ripple
-        property: "size"
-        to: ripple.targetSize
-        duration: 450
-        easing.type: Easing.OutQuart
-    }
-    
     NumberAnimation {
         id: fadeInAnim
-        target: ripple
+        target: rippleWash
         property: "opacity"
         to: root.rippleOpacity
-        duration: 200
-    }
-    
-    NumberAnimation {
-        id: fadeOutAnim
-        target: ripple
-        property: "opacity"
-        to: 0
-        duration: 300
+        duration: 130
+        easing.type: Easing.OutQuad
     }
 
-    onPressed: (mouse) => {
-        expandAnim.stop()
-        fadeOutAnim.stop()
-        fadeInAnim.stop()
-        
-        ripple.startX = mouse.x
-        ripple.startY = mouse.y
-        ripple.size = 0
-        ripple.opacity = 0
-        
-        fadeInAnim.start()
-        expandAnim.start()
+    NumberAnimation {
+        id: fadeOutAnim
+        target: rippleWash
+        property: "opacity"
+        to: 0
+        duration: 240
+        easing.type: Easing.OutCubic
     }
-    
-    onReleased: fadeOutAnim.start()
-    onCanceled: fadeOutAnim.start()
-    onExited: if (!pressed) fadeOutAnim.start()
+
+    onPressed: {
+        fadeOutAnim.stop()
+        fadeInAnim.restart()
+    }
+
+    onReleased: fadeOutAnim.restart()
+    onCanceled: fadeOutAnim.restart()
+    onExited: if (!pressed) fadeOutAnim.restart()
 }
 

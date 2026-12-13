@@ -95,17 +95,22 @@ Item {
         return Math.max(0, Math.min(100, Math.round(pct)))
     }
 
-    onStepsChanged: canvas.requestPaint()
-    onEditTargetChanged: canvas.requestPaint()
-    onCpuMaxRpmChanged: canvas.requestPaint()
-    onGpuMaxRpmChanged: canvas.requestPaint()
-    onLiveCpuTempChanged: canvas.requestPaint()
-    onLiveGpuTempChanged: canvas.requestPaint()
-    onAllowPresetPaddingChanged: canvas.requestPaint()
-    onActiveStepChanged: canvas.requestPaint()
-    onHoveredStepChanged: canvas.requestPaint()
-    onWidthChanged: canvas.requestPaint()
-    onHeightChanged: canvas.requestPaint()
+    function schedulePaint() {
+        if (editor.visible) {
+            canvas.requestPaint()
+        }
+    }
+
+    onVisibleChanged: if (visible) canvas.requestPaint()
+    onStepsChanged: schedulePaint()
+    onEditTargetChanged: schedulePaint()
+    onCpuMaxRpmChanged: schedulePaint()
+    onGpuMaxRpmChanged: schedulePaint()
+    onAllowPresetPaddingChanged: schedulePaint()
+    onActiveStepChanged: schedulePaint()
+    onHoveredStepChanged: schedulePaint()
+    onWidthChanged: schedulePaint()
+    onHeightChanged: schedulePaint()
     onEnabledChanged: {
         if (!enabled) {
             activeStep = -1
@@ -114,7 +119,7 @@ Item {
     }
     Connections {
         target: StyleManager
-        function onCurrentSchemeChanged() { canvas.requestPaint() }
+        function onCurrentSchemeChanged() { editor.schedulePaint() }
     }
 
     Canvas {
@@ -155,20 +160,6 @@ Item {
                 ctx.fillStyle = Theme.color.onSurfaceVariantColor
                 ctx.textAlign = "center"
                 ctx.fillText(t + "°C", x, editor.padT + h + 20)
-            }
-
-            var liveTemp = editor.editTarget === 1 ? editor.liveGpuTemp : editor.liveCpuTemp
-            if (liveTemp > 0) {
-                var lx = editor.xForTemp(liveTemp)
-                ctx.save()
-                ctx.setLineDash([4, 4])
-                ctx.strokeStyle = editor.editTarget === 1 ? editor.gpuColor : editor.cpuColor
-                ctx.lineWidth = 1.8
-                ctx.beginPath()
-                ctx.moveTo(lx, editor.padT)
-                ctx.lineTo(lx, editor.padT + h)
-                ctx.stroke()
-                ctx.restore()
             }
 
             if (!editor.steps || editor.steps.length < 10) return
@@ -240,6 +231,33 @@ Item {
         }
     }
 
+    // Pure QML live-temperature dashed indicator (decoupled from Canvas -> ZERO Canvas repaints on telemetry ticks!)
+    Item {
+        id: liveTempGuide
+        readonly property int liveTemp: editor.editTarget === 1 ? editor.liveGpuTemp : editor.liveCpuTemp
+        visible: editor.visible && liveTemp > 0 && editor.height > (editor.padT + editor.padB + 10)
+        x: Math.round(editor.xForTemp(liveTemp)) - 1
+        y: editor.padT
+        width: 2
+        height: Math.max(0, editor.height - editor.padT - editor.padB)
+        clip: true
+        z: 2
+
+        Column {
+            anchors.horizontalCenter: parent.horizontalCenter
+            spacing: 4
+            Repeater {
+                model: Math.ceil(liveTempGuide.height / 8)
+                delegate: Rectangle {
+                    width: 2
+                    height: 4
+                    radius: 1
+                    color: editor.editTarget === 1 ? editor.gpuColor : editor.cpuColor
+                }
+            }
+        }
+    }
+
     Rectangle {
         id: tooltip
         readonly property bool shown: editor.enabled && (editor.activeStep >= 0 || editor.hoveredStep >= 0) && editor.steps && editor.steps.length === 10
@@ -273,7 +291,7 @@ Item {
             font.pixelSize: 12
             font.weight: Font.DemiBold
             text: "档位 " + tooltip.idx + " · " + tooltip.tempVal + "°C · "
-                  + tooltip.pct + "% (" + (tooltip.rawSpeed * 100) + " RPM)"
+                  + (tooltip.rawSpeed * 100) + " RPM (" + tooltip.pct + "%)"
         }
     }
 

@@ -279,7 +279,7 @@ Controls.ScrollView {
                         Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
                         spacing: 6
                         Repeater {
-                            model: [1, 3, 7, 14, 30]
+                            model: [1, 3, 7, 14, 30, 60]
                             delegate: Chip {
                                 type: "filter"
                                 autoToggle: false
@@ -398,18 +398,24 @@ Controls.ScrollView {
                     Layout.fillWidth: true
                     clip: true
                     visible: Layout.preferredHeight > 1
-                    Layout.preferredHeight: page.showColorStudio ? colorPicker.implicitHeight : 0
+                    Layout.preferredHeight: page.showColorStudio && colorPickerLoader.item ? colorPickerLoader.item.implicitHeight : 0
                     opacity: page.showColorStudio ? 1.0 : 0.0
                     Behavior on Layout.preferredHeight { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
                     Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
 
-                    ColorPicker {
-                        id: colorPicker
+                    Loader {
+                        id: colorPickerLoader
                         width: parent.width
-                        asSeedColor: true
-                        hueText: "色相 (Hue)"
-                        chromaText: "色度 (Chroma)"
-                        toneText: "明度 (Tone)"
+                        active: page.showColorStudio || parent.Layout.preferredHeight > 1
+                        sourceComponent: Component {
+                            ColorPicker {
+                                width: colorPickerLoader.width
+                                asSeedColor: true
+                                hueText: "色相 (Hue)"
+                                chromaText: "色度 (Chroma)"
+                                toneText: "明度 (Tone)"
+                            }
+                        }
                     }
                 }
             }
@@ -489,48 +495,54 @@ Controls.ScrollView {
                     Layout.fillWidth: true
                     clip: true
                     visible: Layout.preferredHeight > 1
-                    Layout.preferredHeight: page.showLogs ? logCol.implicitHeight : 0
+                    Layout.preferredHeight: page.showLogs && logLoader.item ? logLoader.item.implicitHeight : 0
                     opacity: page.showLogs ? 1.0 : 0.0
                     Behavior on Layout.preferredHeight { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
                     Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
 
-                    ColumnLayout {
-                        id: logCol
+                    Loader {
+                        id: logLoader
                         width: parent.width
-                        spacing: 8
+                        active: page.showLogs || parent.Layout.preferredHeight > 1
+                        sourceComponent: Component {
+                            ColumnLayout {
+                                width: logLoader.width
+                                spacing: 8
 
-                    Rectangle {
-                        Layout.fillWidth: true
-                        implicitHeight: 150
-                        radius: 14
-                        color: Theme.color.surfaceContainerLowest
-                        border.width: 1
-                        border.color: Theme.color.outlineVariant
-                        clip: true
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 150
+                                    radius: 14
+                                    color: Theme.color.surfaceContainerLowest
+                                    border.width: 1
+                                    border.color: Theme.color.outlineVariant
+                                    clip: true
 
-                        ListView {
-                            anchors.fill: parent
-                            anchors.margins: 10
-                            model: Backend.log
-                            spacing: 4
-                            delegate: Text {
-                                text: modelData
-                                color: modelData.indexOf("[ERROR]") >= 0 ? Theme.color.error : Theme.color.onSurfaceVariantColor
-                                font.family: Qt.platform.os === "windows" ? "Consolas" : "monospace"
-                                font.pixelSize: 11
-                                wrapMode: Text.WrapAnywhere
-                                width: ListView.view.width
-                            }
-                        }
-                    }
+                                    ListView {
+                                        anchors.fill: parent
+                                        anchors.margins: 10
+                                        model: Backend.log
+                                        spacing: 4
+                                        delegate: Text {
+                                            text: modelData
+                                            color: modelData.indexOf("[ERROR]") >= 0 ? Theme.color.error : Theme.color.onSurfaceVariantColor
+                                            font.family: Qt.platform.os === "windows" ? "Consolas" : "monospace"
+                                            font.pixelSize: 11
+                                            wrapMode: Text.WrapAnywhere
+                                            width: ListView.view.width
+                                        }
+                                    }
+                                }
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Item { Layout.fillWidth: true }
-                            Button {
-                                text: "清空日志"
-                                type: "text"
-                                onClicked: Backend.clearLog()
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Item { Layout.fillWidth: true }
+                                    Button {
+                                        text: "清空日志"
+                                        type: "text"
+                                        onClicked: Backend.clearLog()
+                                    }
+                                }
                             }
                         }
                     }
