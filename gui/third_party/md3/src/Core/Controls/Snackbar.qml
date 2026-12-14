@@ -15,17 +15,23 @@ Item {
     
     visible: false
     opacity: 0
-    
+
+    transform: Translate {
+        id: slideTransform
+        y: 12
+    }
+
     // Default positioning
     anchors.bottom: parent ? parent.bottom : undefined
     anchors.horizontalCenter: parent ? parent.horizontalCenter : undefined
     anchors.bottomMargin: 24
-    
+
     // Width constraints
     width: Math.min(600, (parent ? parent.width : 300) - 32)
     height: background.height
-    
+
     function open() {
+        hideAnim.stop()
         visible = true
         showAnim.restart()
         if (timeout > 0) {
@@ -33,33 +39,53 @@ Item {
             hideTimer.restart()
         }
     }
-    
+
     function close() {
         hideTimer.stop()
+        showAnim.stop()
         hideAnim.restart()
     }
-    
+
     Timer {
         id: hideTimer
         onTriggered: control.close()
     }
-    
-    NumberAnimation {
+
+    ParallelAnimation {
         id: showAnim
-        target: control
-        property: "opacity"
-        to: 1.0
-        duration: 200
-        easing.type: Easing.OutQuad
+        NumberAnimation {
+            target: control
+            property: "opacity"
+            to: 1.0
+            duration: 180
+            easing.type: Easing.OutQuad
+        }
+        NumberAnimation {
+            target: slideTransform
+            property: "y"
+            from: 12
+            to: 0
+            duration: 220
+            easing.type: Easing.OutQuint
+        }
     }
-    
-    NumberAnimation {
+
+    ParallelAnimation {
         id: hideAnim
-        target: control
-        property: "opacity"
-        to: 0.0
-        duration: 150
-        easing.type: Easing.InQuad
+        NumberAnimation {
+            target: control
+            property: "opacity"
+            to: 0.0
+            duration: 140
+            easing.type: Easing.InQuad
+        }
+        NumberAnimation {
+            target: slideTransform
+            property: "y"
+            to: 8
+            duration: 140
+            easing.type: Easing.InCubic
+        }
         onFinished: {
             control.visible = false
             control.closed()

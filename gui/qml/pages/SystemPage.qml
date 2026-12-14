@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import md3.Core
+import "../md3"
 
 Controls.ScrollView {
     id: page
@@ -18,6 +19,7 @@ Controls.ScrollView {
     ColumnLayout {
         width: page.availableWidth
         spacing: 18
+        FastWheelHandler { flickable: page.contentItem }
 
         // === Card 1: GPU MUX Output Mode ===
         Card {
@@ -427,7 +429,7 @@ Controls.ScrollView {
                         Text {
                             Layout.fillWidth: true
                             text: Backend.cameraAvailable
-                                ? "在设备管理器级别启用或禁用摄像头硬件（不影响红外人脸识别，切换时请求管理员授权）"
+                                ? "启用或禁用本机摄像头硬件"
                                 : "当前未检测到可用摄像头设备"
                             color: Theme.color.onSurfaceVariantColor
                             font.pixelSize: 11
@@ -496,7 +498,7 @@ Controls.ScrollView {
                         Text { Layout.fillWidth: true; text: "状态切换浮窗提示（OSD）"; color: Theme.color.onSurfaceColor; font.pixelSize: 13; font.weight: Font.Medium }
                         Text {
                             Layout.fillWidth: true
-                            text: "切换性能模式、一键强冷或数字键盘（NumLock）时弹出极简浮窗；关闭后将停止后台监听与轮询"
+                            text: "切换性能模式、一键强冷、触摸板或数字键盘时弹出极简浮窗；关闭后将停止对应状态监听与轮询"
                             color: Theme.color.onSurfaceVariantColor
                             font.pixelSize: 11
                             wrapMode: Text.WordWrap

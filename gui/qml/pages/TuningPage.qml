@@ -90,6 +90,7 @@ Controls.ScrollView {
     ColumnLayout {
         width: page.availableWidth
         spacing: 14
+        FastWheelHandler { flickable: page.contentItem }
 
         // Hint 1: Official ControlCenter background process contention notice
         Rectangle {

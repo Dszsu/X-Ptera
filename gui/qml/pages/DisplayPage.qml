@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import md3.Core
+import "../md3"
 
 Controls.ScrollView {
     id: page
@@ -22,19 +23,10 @@ Controls.ScrollView {
         Display.setColorParams(br, tp, sa, co, ga, rr, gg, bb)
     }
 
-    function firstCalibratedProfileIndex() {
-        var names = Display.iccProfileNames
-        for (var i = 0; i < names.length; ++i) {
-            if (names[i].toLowerCase() !== "srgb color space profile.icm") {
-                return i
-            }
-        }
-        return names.length > 0 ? 0 : -1
-    }
-
     ColumnLayout {
         width: page.availableWidth
         spacing: 16
+        FastWheelHandler { flickable: page.contentItem }
 
         // === Card 1: Refresh Rate & AC/DC Auto-Switch ===
         Card {
@@ -240,7 +232,7 @@ Controls.ScrollView {
                         columnSpacing: 24
                         rowSpacing: 10
 
-                        // 1. Brightness (10..100, default 50)
+                        // 1. Brightness (30..100, default 50)
                         ColumnLayout {
                             Layout.fillWidth: true; spacing: 2
                             RowLayout {
@@ -251,13 +243,13 @@ Controls.ScrollView {
                             Slider {
                                 Layout.fillWidth: true
                                 controlled: true
-                                from: 10; to: 100; stepSize: 1; snapMode: true
+                                from: 30; to: 100; stepSize: 1; snapMode: true
                                 value: Display.brightness
                                 onMovedTo: function(v) { page.applySliderUpdate({ brightness: Math.round(v) }) }
                             }
                         }
 
-                        // 2. Color Temperature (3000..10000 K, default 6500)
+                        // 2. Color Temperature (4000..20000 K, default 6500)
                         ColumnLayout {
                             Layout.fillWidth: true; spacing: 2
                             RowLayout {
@@ -268,13 +260,13 @@ Controls.ScrollView {
                             Slider {
                                 Layout.fillWidth: true
                                 controlled: true
-                                from: 3000; to: 10000; stepSize: 100; snapMode: true
+                                from: 4000; to: 20000; stepSize: 100; snapMode: true
                                 value: Display.temperature
                                 onMovedTo: function(v) { page.applySliderUpdate({ temperature: Math.round(v) }) }
                             }
                         }
 
-                        // 3. Saturation (0.0..2.0, default 1.0)
+                        // 3. Saturation (0.0..5.0, default 1.0)
                         ColumnLayout {
                             Layout.fillWidth: true; spacing: 2
                             RowLayout {
@@ -285,13 +277,13 @@ Controls.ScrollView {
                             Slider {
                                 Layout.fillWidth: true
                                 controlled: true
-                                from: 0; to: 200; stepSize: 5; snapMode: true
+                                from: 0; to: 500; stepSize: 5; snapMode: true
                                 value: Math.round(Display.saturation * 100)
                                 onMovedTo: function(v) { page.applySliderUpdate({ saturation: Math.round(v) / 100.0 }) }
                             }
                         }
 
-                        // 4. Contrast (0.5..1.5, default 1.0)
+                        // 4. Contrast (0.2..5.0, default 1.0)
                         ColumnLayout {
                             Layout.fillWidth: true; spacing: 2
                             RowLayout {
@@ -302,13 +294,13 @@ Controls.ScrollView {
                             Slider {
                                 Layout.fillWidth: true
                                 controlled: true
-                                from: 50; to: 150; stepSize: 2; snapMode: true
+                                from: 20; to: 500; stepSize: 5; snapMode: true
                                 value: Math.round(Display.contrast * 100)
                                 onMovedTo: function(v) { page.applySliderUpdate({ contrast: Math.round(v) / 100.0 }) }
                             }
                         }
 
-                        // 5. Gamma (0.5..2.0, default 1.0)
+                        // 5. Gamma (0.1..2.5, default 1.0)
                         ColumnLayout {
                             Layout.fillWidth: true; spacing: 2
                             RowLayout {
@@ -319,13 +311,13 @@ Controls.ScrollView {
                             Slider {
                                 Layout.fillWidth: true
                                 controlled: true
-                                from: 50; to: 200; stepSize: 5; snapMode: true
+                                from: 10; to: 250; stepSize: 5; snapMode: true
                                 value: Math.round(Display.gamma * 100)
                                 onMovedTo: function(v) { page.applySliderUpdate({ gamma: Math.round(v) / 100.0 }) }
                             }
                         }
 
-                        // 6. Red (50..200, default 128)
+                        // 6. Red (70..245, default 128)
                         ColumnLayout {
                             Layout.fillWidth: true; spacing: 2
                             RowLayout {
@@ -337,13 +329,13 @@ Controls.ScrollView {
                                 Layout.fillWidth: true
                                 controlled: true
                                 accentColor: "#EF4444"
-                                from: 50; to: 200; stepSize: 1; snapMode: true
+                                from: 70; to: 245; stepSize: 1; snapMode: true
                                 value: Display.red
                                 onMovedTo: function(v) { page.applySliderUpdate({ red: Math.round(v) }) }
                             }
                         }
 
-                        // 7. Green (50..200, default 128)
+                        // 7. Green (70..245, default 128)
                         ColumnLayout {
                             Layout.fillWidth: true; spacing: 2
                             RowLayout {
@@ -355,13 +347,13 @@ Controls.ScrollView {
                                 Layout.fillWidth: true
                                 controlled: true
                                 accentColor: "#22C55E"
-                                from: 50; to: 200; stepSize: 1; snapMode: true
+                                from: 70; to: 245; stepSize: 1; snapMode: true
                                 value: Display.green
                                 onMovedTo: function(v) { page.applySliderUpdate({ green: Math.round(v) }) }
                             }
                         }
 
-                        // 8. Blue (50..200, default 128)
+                        // 8. Blue (70..245, default 128)
                         ColumnLayout {
                             Layout.fillWidth: true; spacing: 2
                             RowLayout {
@@ -373,7 +365,7 @@ Controls.ScrollView {
                                 Layout.fillWidth: true
                                 controlled: true
                                 accentColor: "#3B82F6"
-                                from: 50; to: 200; stepSize: 1; snapMode: true
+                                from: 70; to: 245; stepSize: 1; snapMode: true
                                 value: Display.blue
                                 onMovedTo: function(v) { page.applySliderUpdate({ blue: Math.round(v) }) }
                             }
@@ -413,7 +405,7 @@ Controls.ScrollView {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: "切换标准 sRGB 或应用系统已安装的出厂/校色 ICC 配置文件（无需管理员权限）"
+                            text: "切换标准 sRGB 或应用官方出厂校色 ICC 配置文件"
                             color: Theme.color.onSurfaceVariantColor
                             font.pixelSize: 12
                             wrapMode: Text.WordWrap
@@ -428,7 +420,7 @@ Controls.ScrollView {
                         Text {
                             id: iccBadge
                             anchors.centerIn: parent
-                            text: Display.activeIccProfile.length > 0 ? Display.activeIccProfile : "系统默认"
+                            text: Display.calibrationActive ? "已矫正" : "标准 sRGB"
                             color: Theme.color.onSecondaryContainerColor
                             font.pixelSize: 11
                             font.weight: Font.DemiBold
@@ -444,38 +436,29 @@ Controls.ScrollView {
                         text: "标准"
                         icon: "palette"
                         type: !Display.calibrationActive ? "filled" : "outlined"
+                        enabled: !Display.calibrationBusy
                         onClicked: Display.applyStandardCalibration()
                     }
 
                     Button {
-                        text: "矫正"
+                        text: Display.calibrationBusy ? "获取中..." : "矫正"
                         icon: "verified"
                         type: Display.calibrationActive ? "filled" : "outlined"
-                        enabled: page.firstCalibratedProfileIndex() >= 0
-                        onClicked: {
-                            var idx = page.firstCalibratedProfileIndex()
-                            if (idx >= 0) Display.applyIccProfileByIndex(idx)
-                        }
+                        enabled: !Display.calibrationBusy && Display.canApplyCalibration
+                        onClicked: Display.applyFactoryCalibration()
                     }
 
                     Item { Layout.fillWidth: true }
                 }
 
-                Flow {
+                Text {
                     Layout.fillWidth: true
-                    spacing: 8
-                    visible: Display.iccProfileNames.length > 0
-
-                    Repeater {
-                        model: Display.iccProfileNames
-                        delegate: Chip {
-                            type: "filter"
-                            autoToggle: false
-                            text: modelData
-                            selected: Display.activeIccProfile.toLowerCase() === modelData.toLowerCase()
-                            onClicked: Display.applyIccProfileByIndex(index)
-                        }
-                    }
+                    text: "当前配置文件：" + (Display.activeIccProfile.length > 0
+                                              ? Display.activeIccProfile
+                                              : "sRGB Color Space Profile.icm")
+                    color: Theme.color.onSurfaceVariantColor
+                    font.pixelSize: 11
+                    wrapMode: Text.WrapAnywhere
                 }
             }
         }

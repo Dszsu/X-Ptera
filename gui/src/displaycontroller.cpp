@@ -1,13 +1,27 @@
 #include "displaycontroller.h"
 
+#include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QStandardPaths>
+#include <QUrl>
+#include <QUrlQuery>
+#include <QtEndian>
 #include <algorithm>
 #include <cmath>
 #include <set>
+#include <vector>
 
 #ifdef Q_OS_WINDOWS
 #ifndef NOMINMAX
@@ -168,13 +182,314 @@ int CALLBACK enumIcmCallback(LPWSTR fileName, LPARAM lParam)
     }
     return 1;
 }
+
+constexpr DWORD kClassMonitor = 0x6D6E7472; // 'mntr'
+
+struct ActiveDisplayIds {
+    bool valid = false;
+    LUID adapterId{};
+    UINT32 sourceId = 0;
+};
+
+ActiveDisplayIds primaryDisplayIds(const QString &primaryGdiName)
+{
+    UINT32 nPaths = 0, nModes = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &nPaths, &nModes) != ERROR_SUCCESS || nPaths == 0) {
+        return {};
+    }
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(nPaths);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(nModes);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &nPaths, paths.data(), &nModes, modes.data(), nullptr) != ERROR_SUCCESS) {
+        return {};
+    }
+    ActiveDisplayIds fallback;
+    for (UINT32 i = 0; i < nPaths; ++i) {
+        const auto &p = paths[i];
+        if (!fallback.valid) {
+            fallback = {true, p.targetInfo.adapterId, p.sourceInfo.id};
+        }
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME srcName{};
+        srcName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        srcName.header.size = sizeof(srcName);
+        srcName.header.adapterId = p.sourceInfo.adapterId;
+        srcName.header.id = p.sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&srcName.header) == ERROR_SUCCESS) {
+            if (primaryGdiName.compare(QString::fromWCharArray(srcName.viewGdiDeviceName), Qt::CaseInsensitive) == 0) {
+                return {true, p.targetInfo.adapterId, p.sourceInfo.id};
+            }
+        }
+    }
+    return fallback;
+}
+
+QString windowsColorDirectory()
+{
+    wchar_t buf[MAX_PATH * 2]{};
+    DWORD bytes = sizeof(buf);
+    if (GetColorDirectoryW(nullptr, buf, &bytes)) {
+        const QString dir = QDir::fromNativeSeparators(QString::fromWCharArray(buf));
+        if (!dir.isEmpty()) {
+            return dir;
+        }
+    }
+    return QStringLiteral("C:/Windows/System32/spool/drivers/color");
+}
+
+QString win32DetectBiosSerial()
+{
+    const DWORD sig = 0x52534D42; // 'RSMB'
+    const UINT sz = GetSystemFirmwareTable(sig, 0, nullptr, 0);
+    if (sz < 16 || sz > 1024 * 1024) {
+        return {};
+    }
+    std::vector<uint8_t> buf(sz);
+    if (GetSystemFirmwareTable(sig, 0, buf.data(), sz) != sz) {
+        return {};
+    }
+    const uint32_t tableLen = *reinterpret_cast<const uint32_t *>(buf.data() + 4);
+    const size_t tableEnd = std::min<size_t>(buf.size(), 8 + static_cast<size_t>(tableLen));
+    auto isInvalidSerial = [](const QString &s) {
+        const QString low = s.toLower();
+        return low.isEmpty() || low == QLatin1String("default string")
+            || low == QLatin1String("to be filled by o.e.m.")
+            || low == QLatin1String("system serial number")
+            || low == QLatin1String("none") || low == QLatin1String("0");
+    };
+
+    QString type2Serial;
+    size_t pos = 8;
+    while (pos + 4 <= tableEnd) {
+        const uint8_t type = buf[pos];
+        const uint8_t len = buf[pos + 1];
+        if (len < 4 || pos + len > tableEnd) {
+            break;
+        }
+        size_t p = pos + len;
+        QStringList strings;
+        if (p + 1 < tableEnd && buf[p] == 0 && buf[p + 1] == 0) {
+            p += 2;
+        } else {
+            while (p < tableEnd) {
+                const size_t start = p;
+                while (p < tableEnd && buf[p] != 0) {
+                    ++p;
+                }
+                strings.append(QString::fromLatin1(reinterpret_cast<const char *>(buf.data() + start),
+                                                   static_cast<int>(p - start)).trimmed());
+                if (p < tableEnd) {
+                    ++p; // consume string NUL
+                }
+                if (p < tableEnd && buf[p] == 0) {
+                    ++p; // consume string-set terminator NUL
+                    break;
+                }
+            }
+        }
+        auto stringAt = [&](int idx1Based) -> QString {
+            if (idx1Based >= 1 && idx1Based <= strings.size()) {
+                return strings.at(idx1Based - 1);
+            }
+            return {};
+        };
+        if (type == 1 && len >= 8) {
+            const QString s = stringAt(buf[pos + 7]);
+            if (!isInvalidSerial(s)) {
+                return s;
+            }
+        } else if (type == 2 && len >= 8 && type2Serial.isEmpty()) {
+            const QString s = stringAt(buf[pos + 7]);
+            if (!isInvalidSerial(s)) {
+                type2Serial = s;
+            }
+        }
+        if (type == 127) {
+            break;
+        }
+        pos = p;
+    }
+    return type2Serial;
+}
 #endif
+
+bool isStandardSrgbName(const QString &fileName)
+{
+    return fileName.compare(QLatin1String("sRGB Color Space Profile.icm"), Qt::CaseInsensitive) == 0;
+}
+
+bool isMonitorRgbIccBytes(const QByteArray &data)
+{
+    // ICC v2/v4 128-byte header + 4-byte tag count:
+    // bytes 12..16 = Device Class ("mntr" for display monitors; excludes "prtr" like RSWOP.icm)
+    // bytes 16..20 = Data Color Space ("RGB "; excludes CMYK/GRAY)
+    // bytes 36..40 = Magic signature ("acsp")
+    if (data.size() < 132) {
+        return false;
+    }
+    return data.mid(36, 4) == QByteArrayLiteral("acsp")
+        && data.mid(12, 4) == QByteArrayLiteral("mntr")
+        && data.mid(16, 4) == QByteArrayLiteral("RGB ");
+}
+
+bool isMonitorRgbIccFile(const QString &filePath)
+{
+    QFile f(filePath);
+    if (!f.exists() || f.size() <= 1024 || !f.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const QByteArray hdr = f.read(132);
+    return isMonitorRgbIccBytes(hdr);
+}
+
+bool parseIccVcgtRamp(const QString &filePath, std::array<uint16_t, 768> &outRamp)
+{
+    QFile f(filePath);
+    if (!f.exists() || f.size() < 132 || f.size() > 8 * 1024 * 1024 || !f.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const QByteArray data = f.readAll();
+    if (!isMonitorRgbIccBytes(data)) {
+        return false;
+    }
+    const auto *raw = reinterpret_cast<const uchar *>(data.constData());
+    const quint32 tagCount = qFromBigEndian<quint32>(raw + 128);
+    if (tagCount > 512 || static_cast<qint64>(132 + tagCount * 12) > data.size()) {
+        return false;
+    }
+
+    constexpr quint32 kVcgtSig = 0x76636774; // 'vcgt'
+    for (quint32 i = 0; i < tagCount; ++i) {
+        const uchar *entry = raw + 132 + i * 12;
+        const quint32 sig = qFromBigEndian<quint32>(entry);
+        const quint32 off = qFromBigEndian<quint32>(entry + 4);
+        const quint32 sz = qFromBigEndian<quint32>(entry + 8);
+        if (sig != kVcgtSig) {
+            continue;
+        }
+        if (sz < 18 || static_cast<quint64>(off) + sz > static_cast<quint64>(data.size())) {
+            return false;
+        }
+        const uchar *tag = raw + off;
+        const quint32 gammaType = qFromBigEndian<quint32>(tag + 8);
+        if (gammaType == 0) {
+            // Table VCGT
+            const quint16 channels = qFromBigEndian<quint16>(tag + 12);
+            const quint16 entries = qFromBigEndian<quint16>(tag + 14);
+            const quint16 entrySize = qFromBigEndian<quint16>(tag + 16);
+            if (channels != 3 || entries < 2 || entries > 4096 || (entrySize != 1 && entrySize != 2)) {
+                return false;
+            }
+            const quint64 needed = 18ULL + static_cast<quint64>(channels) * entries * entrySize;
+            if (needed > sz) {
+                return false;
+            }
+            const uchar *tbl = tag + 18;
+            auto readSample = [&](int ch, int idx) -> double {
+                const size_t byteOff = (static_cast<size_t>(ch) * entries + idx) * entrySize;
+                if (entrySize == 1) {
+                    return static_cast<double>(tbl[byteOff]) / 255.0;
+                }
+                return static_cast<double>(qFromBigEndian<quint16>(tbl + byteOff)) / 65535.0;
+            };
+            for (int ch = 0; ch < 3; ++ch) {
+                for (int i256 = 0; i256 < 256; ++i256) {
+                    const double pos = static_cast<double>(i256) * (entries - 1) / 255.0;
+                    const int idx0 = static_cast<int>(std::floor(pos));
+                    const int idx1 = std::min(idx0 + 1, static_cast<int>(entries) - 1);
+                    const double frac = pos - idx0;
+                    const double v = std::clamp(readSample(ch, idx0) * (1.0 - frac) + readSample(ch, idx1) * frac, 0.0, 1.0);
+                    outRamp[ch * 256 + i256] = static_cast<uint16_t>(std::lround(v * 65535.0));
+                }
+            }
+            return true;
+        }
+        if (gammaType == 1 && sz >= 48) {
+            // Formula VCGT: 3 x {gamma, min, max} as s15Fixed16Number
+            auto readFixed16 = [](const uchar *p) -> double {
+                return static_cast<double>(qFromBigEndian<qint32>(p)) / 65536.0;
+            };
+            for (int ch = 0; ch < 3; ++ch) {
+                const double g = std::max(0.05, readFixed16(tag + 12 + ch * 12));
+                const double vmin = readFixed16(tag + 12 + ch * 12 + 4);
+                const double vmax = readFixed16(tag + 12 + ch * 12 + 8);
+                for (int i256 = 0; i256 < 256; ++i256) {
+                    const double x = static_cast<double>(i256) / 255.0;
+                    const double v = std::clamp(vmin + (vmax - vmin) * std::pow(x, g), 0.0, 1.0);
+                    outRamp[ch * 256 + i256] = static_cast<uint16_t>(std::lround(v * 65535.0));
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+QString detectBiosSerial()
+{
+#ifdef Q_OS_WINDOWS
+    return win32DetectBiosSerial();
+#elif defined(Q_OS_LINUX)
+    for (const char *p : {"/sys/class/dmi/id/product_serial", "/sys/class/dmi/id/board_serial"}) {
+        QFile f(QString::fromLatin1(p));
+        if (f.open(QIODevice::ReadOnly)) {
+            const QString s = QString::fromLatin1(f.readAll()).trimmed();
+            if (!s.isEmpty() && s.compare(QLatin1String("None"), Qt::CaseInsensitive) != 0) {
+                return s;
+            }
+        }
+    }
+#endif
+    return {};
+}
+
+QString localCalibrationDir()
+{
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    return QDir::cleanPath(base + QStringLiteral("/ColorProfile"));
+}
+
+QStringList calibrationSearchDirs()
+{
+    QStringList dirs;
+    dirs << localCalibrationDir();
+    dirs << QDir::cleanPath(QCoreApplication::applicationDirPath() + QStringLiteral("/ColorProfile"));
+#ifdef Q_OS_WINDOWS
+    dirs << QStringLiteral("C:/Program Files/ControlCenter/ColorProfile");
+    dirs << QStringLiteral("C:/Program Files (x86)/ControlCenter/ColorProfile");
+    dirs << windowsColorDirectory();
+#elif defined(Q_OS_LINUX)
+    dirs << QDir::homePath() + QStringLiteral("/.local/share/icc");
+    dirs << QStringLiteral("/usr/share/color/icc");
+#endif
+    dirs.removeDuplicates();
+    return dirs;
+}
+
+int factoryMatchRank(const QString &fileName, const QString &biosSerial)
+{
+    if (!biosSerial.isEmpty()) {
+        if (fileName.endsWith(biosSerial + QStringLiteral(".icm"), Qt::CaseInsensitive)) {
+            return 0;
+        }
+        if (fileName.endsWith(biosSerial + QStringLiteral(".icc"), Qt::CaseInsensitive)) {
+            return 1;
+        }
+    }
+    if (fileName.compare(QLatin1String("ColorProfile.icm"), Qt::CaseInsensitive) == 0) {
+        return 2;
+    }
+    if (fileName.compare(QLatin1String("ColorProfile.icc"), Qt::CaseInsensitive) == 0) {
+        return 3;
+    }
+    return 99;
+}
 
 } // namespace
 
 DisplayController::DisplayController(bool allowApplyOnStartup, QObject *parent)
     : QObject(parent)
 {
+    m_biosSerial = detectBiosSerial();
     loadDefaultPresets();
     loadPersistedSettings();
 
@@ -197,6 +512,16 @@ DisplayController::DisplayController(bool allowApplyOnStartup, QObject *parent)
 #endif
 
     refreshDisplayInfo();
+
+    // If Color Enhance is active on top of a calibrated profile, ensure turning Enhance off
+    // restores the calibrated VCGT curve rather than a stale pre-Enhance LUT.
+    if (m_colorEnhanceEnabled && m_calibrationActive && !m_activeIccPath.isEmpty()) {
+        std::array<uint16_t, 768> vcgt{};
+        if (parseIccVcgtRamp(m_activeIccPath, vcgt)) {
+            m_originalRamp = vcgt;
+            m_hasOriginalRamp = true;
+        }
+    }
 
     if (allowApplyOnStartup && m_colorEnhanceEnabled && m_colorEnhanceSupported) {
         applyCurrentGamma();
@@ -249,14 +574,14 @@ void DisplayController::loadPersistedSettings()
         const QString prefix = QStringLiteral("display/preset_%1/").arg(i);
         if (s.contains(prefix + QStringLiteral("brightness"))) {
             auto &p = m_presets[static_cast<size_t>(i)];
-            p.brightness = std::clamp(s.value(prefix + "brightness", p.brightness).toInt(), 10, 100);
-            p.temperature = std::clamp(s.value(prefix + "temperature", p.temperature).toInt(), 3000, 10000);
-            p.saturation = std::clamp(s.value(prefix + "saturation", p.saturation).toDouble(), 0.0, 2.0);
-            p.contrast = std::clamp(s.value(prefix + "contrast", p.contrast).toDouble(), 0.5, 1.5);
-            p.gamma = std::clamp(s.value(prefix + "gamma", p.gamma).toDouble(), 0.5, 2.0);
-            p.red = std::clamp(s.value(prefix + "red", p.red).toInt(), 50, 200);
-            p.green = std::clamp(s.value(prefix + "green", p.green).toInt(), 50, 200);
-            p.blue = std::clamp(s.value(prefix + "blue", p.blue).toInt(), 50, 200);
+            p.brightness = std::clamp(s.value(prefix + "brightness", p.brightness).toInt(), 30, 100);
+            p.temperature = std::clamp(s.value(prefix + "temperature", p.temperature).toInt(), 4000, 20000);
+            p.saturation = std::clamp(s.value(prefix + "saturation", p.saturation).toDouble(), 0.0, 5.0);
+            p.contrast = std::clamp(s.value(prefix + "contrast", p.contrast).toDouble(), 0.2, 5.0);
+            p.gamma = std::clamp(s.value(prefix + "gamma", p.gamma).toDouble(), 0.1, 2.5);
+            p.red = std::clamp(s.value(prefix + "red", p.red).toInt(), 70, 245);
+            p.green = std::clamp(s.value(prefix + "green", p.green).toInt(), 70, 245);
+            p.blue = std::clamp(s.value(prefix + "blue", p.blue).toInt(), 70, 245);
         }
     }
 }
@@ -521,14 +846,14 @@ void DisplayController::setColorParams(int brightness, int temperature, double s
                                        double contrast, double gamma, int red, int green, int blue)
 {
     auto &p = currentPresetMut();
-    p.brightness = std::clamp(brightness, 10, 100);
-    p.temperature = std::clamp(temperature, 3000, 10000);
-    p.saturation = std::clamp(saturation, 0.0, 2.0);
-    p.contrast = std::clamp(contrast, 0.5, 1.5);
-    p.gamma = std::clamp(gamma, 0.5, 2.0);
-    p.red = std::clamp(red, 50, 200);
-    p.green = std::clamp(green, 50, 200);
-    p.blue = std::clamp(blue, 50, 200);
+    p.brightness = std::clamp(brightness, 30, 100);
+    p.temperature = std::clamp(temperature, 4000, 20000);
+    p.saturation = std::clamp(saturation, 0.0, 5.0);
+    p.contrast = std::clamp(contrast, 0.2, 5.0);
+    p.gamma = std::clamp(gamma, 0.1, 2.5);
+    p.red = std::clamp(red, 70, 245);
+    p.green = std::clamp(green, 70, 245);
+    p.blue = std::clamp(blue, 70, 245);
 
     if (m_colorEnhanceEnabled) {
         applyCurrentGamma();
@@ -548,40 +873,148 @@ void DisplayController::resetColorEnhance()
     emit toastRequested(QStringLiteral("已恢复默认显示色彩"), false);
 }
 
+bool DisplayController::canApplyCalibration() const
+{
+    if (!m_biosSerial.isEmpty()) {
+        return true;
+    }
+    for (const QString &name : m_iccNames) {
+        if (!isStandardSrgbName(name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+QString DisplayController::findFactoryProfilePath(QString *outName) const
+{
+    int bestRank = 999;
+    QString bestPath;
+    QString bestName;
+
+    for (int i = 0; i < m_iccPaths.size(); ++i) {
+        const QString &name = m_iccNames.at(i);
+        const QString &path = m_iccPaths.at(i);
+        if (isStandardSrgbName(name)) {
+            continue;
+        }
+        const int rank = factoryMatchRank(name, m_biosSerial);
+        if (rank < bestRank) {
+            bestRank = rank;
+            bestPath = path;
+            bestName = name;
+        }
+    }
+    if (!bestPath.isEmpty()) {
+        if (outName) {
+            *outName = bestName;
+        }
+        return bestPath;
+    }
+    return {};
+}
+
 void DisplayController::queryIccProfiles()
 {
     QStringList nextNames;
     QStringList nextPaths;
     QString nextActiveName;
+    QString nextActivePath;
     bool nextCalibrationActive = false;
+
+    QStringList rawCandidates;
+    for (const QString &dirPath : calibrationSearchDirs()) {
+        const QDir dir(dirPath);
+        if (!dir.exists()) {
+            continue;
+        }
+        const auto files = dir.entryInfoList(
+            {QStringLiteral("*.icm"), QStringLiteral("*.icc")}, QDir::Files, QDir::Name);
+        for (const QFileInfo &fi : files) {
+            rawCandidates.append(QDir::toNativeSeparators(fi.absoluteFilePath()));
+        }
+    }
 
 #ifdef Q_OS_WINDOWS
     const QString devName = primaryDisplayDeviceName();
     const QString devKey = primaryMonitorDeviceKey(devName);
     const std::wstring devW = devName.toStdWString();
-    QStringList foundPaths;
+    const ActiveDisplayIds ids = primaryDisplayIds(devName);
+    const QString colorDir = windowsColorDirectory();
 
-    // Prefer WCS per-user default profile (matches Windows Settings & applyIccProfileByIndex),
-    // falling back to system-wide WCS and legacy GDI GetICMProfileW.
-    if (!devKey.isEmpty()) {
-        const std::wstring keyW = devKey.toStdWString();
-        auto tryWcsScope = [&](WCS_PROFILE_MANAGEMENT_SCOPE scope) -> QString {
-            DWORD bytes = 0;
-            if (WcsGetDefaultColorProfileSize(scope, keyW.c_str(), CPT_ICC, CPST_NONE, 0, &bytes)
-                && bytes >= sizeof(wchar_t)) {
-                std::vector<wchar_t> wbuf(bytes / sizeof(wchar_t) + 1, 0);
-                if (WcsGetDefaultColorProfile(scope, keyW.c_str(), CPT_ICC, CPST_NONE, 0, bytes, wbuf.data())) {
-                    return QString::fromWCharArray(wbuf.data());
+    WCS_PROFILE_MANAGEMENT_SCOPE activeScope = WCS_PROFILE_MANAGEMENT_SCOPE_SYSTEM_WIDE;
+    if (ids.valid) {
+        WCS_PROFILE_MANAGEMENT_SCOPE sc = WCS_PROFILE_MANAGEMENT_SCOPE_SYSTEM_WIDE;
+        if (SUCCEEDED(ColorProfileGetDisplayUserScope(ids.adapterId, ids.sourceId, &sc))) {
+            activeScope = sc;
+        }
+    } else if (!devKey.isEmpty()) {
+        BOOL perUser = FALSE;
+        if (WcsGetUsePerUserProfiles(devKey.toStdWString().c_str(), kClassMonitor, &perUser)) {
+            activeScope = perUser ? WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER
+                                  : WCS_PROFILE_MANAGEMENT_SCOPE_SYSTEM_WIDE;
+        }
+    }
+
+    auto resolveColorFile = [&](const QString &nameOrPath) -> QString {
+        if (nameOrPath.isEmpty()) {
+            return {};
+        }
+        QFileInfo fi(nameOrPath);
+        if (fi.isAbsolute() && fi.exists()) {
+            return QDir::toNativeSeparators(fi.absoluteFilePath());
+        }
+        const QString inSpool = QDir::toNativeSeparators(colorDir + QLatin1Char('/') + fi.fileName());
+        if (QFileInfo::exists(inSpool)) {
+            return inSpool;
+        }
+        return nameOrPath;
+    };
+
+    if (ids.valid) {
+        LPWSTR defW = nullptr;
+        if (SUCCEEDED(ColorProfileGetDisplayDefault(activeScope, ids.adapterId, ids.sourceId,
+                                                  CPT_ICC, CPST_NONE, &defW))
+            && defW) {
+            const QString defName = QFileInfo(QString::fromWCharArray(defW)).fileName();
+            LocalFree(defW);
+            const QString resolved = resolveColorFile(defName);
+            if (!resolved.isEmpty() && isMonitorRgbIccFile(resolved)) {
+                nextActiveName = defName;
+                nextActivePath = resolved;
+            }
+        }
+        LPWSTR *profList = nullptr;
+        DWORD profCount = 0;
+        if (SUCCEEDED(ColorProfileGetDisplayList(activeScope, ids.adapterId, ids.sourceId,
+                                                 &profList, &profCount))
+            && profList) {
+            for (DWORD i = 0; i < profCount; ++i) {
+                if (profList[i]) {
+                    const QString resolved = resolveColorFile(QString::fromWCharArray(profList[i]));
+                    if (!resolved.isEmpty()) {
+                        rawCandidates.append(resolved);
+                    }
                 }
             }
-            return {};
-        };
-        QString wcsName = tryWcsScope(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER);
-        if (wcsName.isEmpty()) {
-            wcsName = tryWcsScope(WCS_PROFILE_MANAGEMENT_SCOPE_SYSTEM_WIDE);
+            LocalFree(profList);
         }
-        if (!wcsName.isEmpty()) {
-            nextActiveName = QFileInfo(wcsName).fileName();
+    }
+
+    if (nextActiveName.isEmpty() && !devKey.isEmpty()) {
+        const std::wstring keyW = devKey.toStdWString();
+        DWORD bytes = 0;
+        if (WcsGetDefaultColorProfileSize(activeScope, keyW.c_str(), CPT_ICC, CPST_NONE, 0, &bytes)
+            && bytes >= sizeof(wchar_t)) {
+            std::vector<wchar_t> wbuf(bytes / sizeof(wchar_t) + 1, 0);
+            if (WcsGetDefaultColorProfile(activeScope, keyW.c_str(), CPT_ICC, CPST_NONE, 0, bytes, wbuf.data())) {
+                const QString defName = QFileInfo(QString::fromWCharArray(wbuf.data())).fileName();
+                const QString resolved = resolveColorFile(defName);
+                if (!resolved.isEmpty() && isMonitorRgbIccFile(resolved)) {
+                    nextActiveName = defName;
+                    nextActivePath = resolved;
+                }
+            }
         }
     }
 
@@ -593,47 +1026,105 @@ void DisplayController::queryIccProfiles()
         DWORD bufLen = MAX_PATH;
         std::vector<wchar_t> curBuf(bufLen, 0);
         if (GetICMProfileW(hdc, &bufLen, curBuf.data())) {
-            const QString curPath = QString::fromWCharArray(curBuf.data());
-            if (nextActiveName.isEmpty()) {
-                nextActiveName = QFileInfo(curPath).fileName();
+            const QString curPath = QDir::toNativeSeparators(QString::fromWCharArray(curBuf.data()));
+            if (isMonitorRgbIccFile(curPath)) {
+                rawCandidates.append(curPath);
+                if (nextActiveName.isEmpty()) {
+                    nextActiveName = QFileInfo(curPath).fileName();
+                    nextActivePath = curPath;
+                }
             }
-            foundPaths.append(curPath);
         }
-        EnumICMProfilesW(hdc, enumIcmCallback, reinterpret_cast<LPARAM>(&foundPaths));
+        QStringList gdiList;
+        EnumICMProfilesW(hdc, enumIcmCallback, reinterpret_cast<LPARAM>(&gdiList));
+        for (const QString &p : gdiList) {
+            rawCandidates.append(QDir::toNativeSeparators(p));
+        }
         DeleteDC(hdc);
     }
-
-    // Also include installed ICC/ICM files in Windows color spool directory so users can pick factory calibration profiles.
-    const QDir colorDir(QStringLiteral("C:/Windows/System32/spool/drivers/color"));
-    if (colorDir.exists()) {
-        const auto files = colorDir.entryInfoList(
-            {QStringLiteral("*.icm"), QStringLiteral("*.icc")}, QDir::Files, QDir::Name);
-        for (const QFileInfo &fi : files) {
-            const QString abs = QDir::toNativeSeparators(fi.absoluteFilePath());
-            if (!foundPaths.contains(abs, Qt::CaseInsensitive)) {
-                foundPaths.append(abs);
-            }
-        }
+#elif defined(Q_OS_LINUX)
+    QSettings s;
+    const QString savedIcc = s.value(QStringLiteral("display/linuxIccPath")).toString();
+    if (!savedIcc.isEmpty() && isMonitorRgbIccFile(savedIcc)) {
+        rawCandidates.append(savedIcc);
+        nextActiveName = QFileInfo(savedIcc).fileName();
+        nextActivePath = savedIcc;
     }
-
-    for (const QString &p : foundPaths) {
-        const QString fname = QFileInfo(p).fileName();
-        if (!nextNames.contains(fname, Qt::CaseInsensitive)) {
-            nextNames.append(fname);
-            nextPaths.append(p);
-        }
-    }
-    nextCalibrationActive = !nextActiveName.isEmpty()
-                         && nextActiveName.compare(QLatin1String("sRGB Color Space Profile.icm"), Qt::CaseInsensitive) != 0;
 #endif
+
+    // Deduplicate valid RGB monitor ICC profiles and order:
+    // 1. Official factory calibration profile (<BiosSN>.icm / ColorProfile.icm)
+    // 2. Other custom monitor ICC profiles
+    // 3. Standard sRGB baseline
+    struct CandidateItem {
+        QString name;
+        QString path;
+        int sortRank;
+    };
+    std::vector<CandidateItem> items;
+    for (const QString &p : rawCandidates) {
+        if (!isMonitorRgbIccFile(p)) {
+            continue;
+        }
+        const QString fname = QFileInfo(p).fileName();
+        const bool already = std::any_of(items.begin(), items.end(), [&](const CandidateItem &it) {
+            return it.name.compare(fname, Qt::CaseInsensitive) == 0;
+        });
+        if (already) {
+            continue;
+        }
+        int rank = factoryMatchRank(fname, m_biosSerial);
+        if (isStandardSrgbName(fname)) {
+            rank = 1000;
+        } else if (rank >= 99) {
+            rank = 50;
+        }
+        items.push_back({fname, p, rank});
+    }
+    std::sort(items.begin(), items.end(), [](const CandidateItem &a, const CandidateItem &b) {
+        if (a.sortRank != b.sortRank) {
+            return a.sortRank < b.sortRank;
+        }
+        return QString::compare(a.name, b.name, Qt::CaseInsensitive) < 0;
+    });
+
+    for (const CandidateItem &it : items) {
+        nextNames.append(it.name);
+        nextPaths.append(it.path);
+    }
+
+    if (nextActiveName.isEmpty() && nextNames.contains(QLatin1String("sRGB Color Space Profile.icm"), Qt::CaseInsensitive)) {
+        nextActiveName = QStringLiteral("sRGB Color Space Profile.icm");
+        const int idx = nextNames.indexOf(nextActiveName);
+        if (idx >= 0) {
+            nextActivePath = nextPaths.at(idx);
+        }
+    }
+
+    QString nextFactoryName;
+    for (const CandidateItem &it : items) {
+        if (!isStandardSrgbName(it.name) && it.sortRank <= 10) {
+            nextFactoryName = it.name;
+            break;
+        }
+    }
+    if (nextFactoryName.isEmpty() && !m_biosSerial.isEmpty()) {
+        nextFactoryName = m_biosSerial + QStringLiteral(".icm");
+    }
+
+    nextCalibrationActive = !nextActiveName.isEmpty() && !isStandardSrgbName(nextActiveName);
 
     const bool changed = (m_iccNames != nextNames)
                       || (m_iccPaths != nextPaths)
                       || (m_activeIccName != nextActiveName)
+                      || (m_activeIccPath != nextActivePath)
+                      || (m_factoryIccName != nextFactoryName)
                       || (m_calibrationActive != nextCalibrationActive);
     m_iccNames = nextNames;
     m_iccPaths = nextPaths;
     m_activeIccName = nextActiveName;
+    m_activeIccPath = nextActivePath;
+    m_factoryIccName = nextFactoryName;
     m_calibrationActive = nextCalibrationActive;
     if (changed) {
         emit iccChanged();
@@ -644,31 +1135,408 @@ void DisplayController::applyStandardCalibration()
 {
     bool ok = false;
 #ifdef Q_OS_WINDOWS
-    const QString srgbPath = QStringLiteral("C:\\Windows\\System32\\spool\\drivers\\color\\sRGB Color Space Profile.icm");
     const QString devName = primaryDisplayDeviceName();
     const QString devKey = primaryMonitorDeviceKey(devName);
+    const ActiveDisplayIds ids = primaryDisplayIds(devName);
+    const QString colorDir = windowsColorDirectory();
+    const QString srgbPath = QDir::toNativeSeparators(colorDir + QStringLiteral("/sRGB Color Space Profile.icm"));
+
+    // Collect every custom calibrated/associated profile on both scopes to disassociate cleanly
+    // (matches official Page5ViewModel.RemoveIcmProfileCommand).
+    QStringList toDisassociate;
+    for (const QString &name : m_iccNames) {
+        if (!isStandardSrgbName(name) && !toDisassociate.contains(name, Qt::CaseInsensitive)) {
+            toDisassociate.append(name);
+        }
+    }
+    if (ids.valid) {
+        for (WCS_PROFILE_MANAGEMENT_SCOPE sc : {WCS_PROFILE_MANAGEMENT_SCOPE_SYSTEM_WIDE,
+                                                WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER}) {
+            LPWSTR *profList = nullptr;
+            DWORD profCount = 0;
+            if (SUCCEEDED(ColorProfileGetDisplayList(sc, ids.adapterId, ids.sourceId, &profList, &profCount))
+                && profList) {
+                for (DWORD i = 0; i < profCount; ++i) {
+                    if (profList[i]) {
+                        const QString fn = QFileInfo(QString::fromWCharArray(profList[i])).fileName();
+                        if (!toDisassociate.contains(fn, Qt::CaseInsensitive)) {
+                            toDisassociate.append(fn);
+                        }
+                    }
+                }
+                LocalFree(profList);
+            }
+            LPWSTR defW = nullptr;
+            if (SUCCEEDED(ColorProfileGetDisplayDefault(sc, ids.adapterId, ids.sourceId, CPT_ICC, CPST_NONE, &defW))
+                && defW) {
+                const QString fn = QFileInfo(QString::fromWCharArray(defW)).fileName();
+                LocalFree(defW);
+                if (!toDisassociate.contains(fn, Qt::CaseInsensitive)) {
+                    toDisassociate.append(fn);
+                }
+            }
+        }
+    }
     if (!devKey.isEmpty()) {
         const std::wstring keyW = devKey.toStdWString();
-        const std::wstring nameW = L"sRGB Color Space Profile.icm";
-        WcsAssociateColorProfileWithDevice(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, nameW.c_str(), keyW.c_str());
-        WcsSetDefaultColorProfile(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, keyW.c_str(),
-                                  CPT_ICC, CPST_NONE, 0, nameW.c_str());
+        for (WCS_PROFILE_MANAGEMENT_SCOPE sc : {WCS_PROFILE_MANAGEMENT_SCOPE_SYSTEM_WIDE,
+                                                WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER}) {
+            DWORD bytes = 0;
+            if (WcsGetDefaultColorProfileSize(sc, keyW.c_str(), CPT_ICC, CPST_NONE, 0, &bytes)
+                && bytes >= sizeof(wchar_t)) {
+                std::vector<wchar_t> wbuf(bytes / sizeof(wchar_t) + 1, 0);
+                if (WcsGetDefaultColorProfile(sc, keyW.c_str(), CPT_ICC, CPST_NONE, 0, bytes, wbuf.data())) {
+                    const QString fn = QFileInfo(QString::fromWCharArray(wbuf.data())).fileName();
+                    if (!toDisassociate.contains(fn, Qt::CaseInsensitive)) {
+                        toDisassociate.append(fn);
+                    }
+                }
+            }
+        }
     }
-    HDC hdc = CreateDCW(L"DISPLAY", devName.toStdWString().c_str(), nullptr, nullptr);
-    if (hdc) {
-        ok = SetICMProfileW(hdc, const_cast<LPWSTR>(srgbPath.toStdWString().c_str())) != FALSE;
-        DeleteDC(hdc);
+
+    for (const QString &name : toDisassociate) {
+        const std::wstring nameW = name.toStdWString();
+        if (ids.valid) {
+            ColorProfileRemoveDisplayAssociation(WCS_PROFILE_MANAGEMENT_SCOPE_SYSTEM_WIDE,
+                                                 nameW.c_str(), ids.adapterId, ids.sourceId, FALSE);
+            ColorProfileRemoveDisplayAssociation(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER,
+                                                 nameW.c_str(), ids.adapterId, ids.sourceId, FALSE);
+        }
+        if (!devKey.isEmpty()) {
+            const std::wstring keyW = devKey.toStdWString();
+            WcsDisassociateColorProfileFromDevice(WCS_PROFILE_MANAGEMENT_SCOPE_SYSTEM_WIDE,
+                                                  nameW.c_str(), keyW.c_str());
+            WcsDisassociateColorProfileFromDevice(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER,
+                                                  nameW.c_str(), keyW.c_str());
+        }
     }
+
+    // Check whether SYSTEM_WIDE still holds a custom default (e.g. non-elevated E_ACCESSDENIED).
+    bool sysStillCalibrated = false;
+    if (ids.valid) {
+        LPWSTR defW = nullptr;
+        if (SUCCEEDED(ColorProfileGetDisplayDefault(WCS_PROFILE_MANAGEMENT_SCOPE_SYSTEM_WIDE,
+                                                  ids.adapterId, ids.sourceId, CPT_ICC, CPST_NONE, &defW))
+            && defW) {
+            const QString sysName = QFileInfo(QString::fromWCharArray(defW)).fileName();
+            LocalFree(defW);
+            sysStillCalibrated = !sysName.isEmpty() && !isStandardSrgbName(sysName);
+        }
+    }
+    if (!devKey.isEmpty()) {
+        const std::wstring keyW = devKey.toStdWString();
+        const std::wstring srgbW = L"sRGB Color Space Profile.icm";
+        if (sysStillCalibrated) {
+            // Non-elevated fallback: switch Windows to per-user scope with standard sRGB.
+            WcsSetUsePerUserProfiles(keyW.c_str(), kClassMonitor, TRUE);
+            if (ids.valid) {
+                ColorProfileAddDisplayAssociation(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER,
+                                                  srgbW.c_str(), ids.adapterId, ids.sourceId, TRUE, FALSE);
+            }
+            WcsAssociateColorProfileWithDevice(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, srgbW.c_str(), keyW.c_str());
+            WcsSetDefaultColorProfile(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, keyW.c_str(),
+                                      CPT_ICC, CPST_NONE, 0, srgbW.c_str());
+        } else {
+            // Clean system-wide standard state matching official ControlCenter.
+            WcsSetUsePerUserProfiles(keyW.c_str(), kClassMonitor, FALSE);
+            if (ids.valid) {
+                ColorProfileRemoveDisplayAssociation(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER,
+                                                     srgbW.c_str(), ids.adapterId, ids.sourceId, FALSE);
+            }
+            WcsDisassociateColorProfileFromDevice(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER,
+                                                  srgbW.c_str(), keyW.c_str());
+        }
+    }
+
+    if (QFileInfo::exists(srgbPath)) {
+        HDC hdc = CreateDCW(L"DISPLAY", devName.toStdWString().c_str(), nullptr, nullptr);
+        if (hdc) {
+            ok = SetICMProfileW(hdc, const_cast<LPWSTR>(srgbPath.toStdWString().c_str())) != FALSE;
+            DeleteDC(hdc);
+        }
+    }
+
+    m_originalRamp = buildIdentityRamp();
+    m_hasOriginalRamp = true;
     if (!m_colorEnhanceEnabled) {
-        win32WriteGammaRamp(buildIdentityRamp());
+        if (win32WriteGammaRamp(m_originalRamp)) {
+            ok = true;
+        }
+    } else {
+        ok = true;
     }
+#elif defined(Q_OS_LINUX)
+    QSettings s;
+    s.remove(QStringLiteral("display/linuxIccPath"));
+    m_originalRamp = buildIdentityRamp();
+    m_hasOriginalRamp = true;
+    if (!m_colorEnhanceEnabled) {
+        restoreOriginalGamma();
+    }
+    ok = true;
 #endif
+
     queryIccProfiles();
-    m_calibrationActive = false;
     emit iccChanged();
     emit toastRequested(ok ? QStringLiteral("已切换至标准 sRGB 色彩模式")
                            : QStringLiteral("已重置默认色彩曲线"),
                         false);
+}
+
+bool DisplayController::applyCalibrationFromPath(const QString &filePath, const QString &fileName)
+{
+    if (!isMonitorRgbIccFile(filePath)) {
+        emit toastRequested(QStringLiteral("无效的显示器 ICC 配置文件：%1").arg(fileName), true);
+        return false;
+    }
+    if (isStandardSrgbName(fileName)) {
+        applyStandardCalibration();
+        return true;
+    }
+
+    bool ok = false;
+#ifdef Q_OS_WINDOWS
+    const QString devName = primaryDisplayDeviceName();
+    const QString devKey = primaryMonitorDeviceKey(devName);
+    const ActiveDisplayIds ids = primaryDisplayIds(devName);
+    const QString colorDir = windowsColorDirectory();
+    const QString installedPath = QDir::toNativeSeparators(colorDir + QLatin1Char('/') + fileName);
+    const QString nativeSrcPath = QDir::toNativeSeparators(filePath);
+
+    // 1. Install into Windows color spool directory (matches ColorProfileImport.InstallColorProfile)
+    bool needsInstall = !QFileInfo::exists(installedPath)
+                     || (QFileInfo(installedPath).size() != QFileInfo(nativeSrcPath).size());
+    if (needsInstall) {
+        if (!InstallColorProfileW(nullptr, nativeSrcPath.toStdWString().c_str())) {
+            // Fallback copy if path wasn't already inside spool dir
+            if (QFileInfo(installedPath).canonicalFilePath() != QFileInfo(nativeSrcPath).canonicalFilePath()) {
+                QFile::remove(installedPath);
+                QFile::copy(nativeSrcPath, installedPath);
+            }
+        }
+    }
+
+    const QString targetPath = QFileInfo::exists(installedPath) ? installedPath : nativeSrcPath;
+    const std::wstring nameW = fileName.toStdWString();
+
+    // 2. Enable WCS calibration management (matches ColorProfileImport.SetCalibrationManagementState)
+    WcsSetCalibrationManagementState(TRUE);
+
+    // 3. Try system-wide scope first (matches Official ControlCenter), fall back to per-user if non-elevated.
+    bool sysOk = false;
+    if (ids.valid) {
+        sysOk = SUCCEEDED(ColorProfileAddDisplayAssociation(WCS_PROFILE_MANAGEMENT_SCOPE_SYSTEM_WIDE,
+                                                          nameW.c_str(), ids.adapterId, ids.sourceId,
+                                                          TRUE, FALSE));
+    }
+    if (!devKey.isEmpty()) {
+        const std::wstring keyW = devKey.toStdWString();
+        const bool assocSys = WcsAssociateColorProfileWithDevice(WCS_PROFILE_MANAGEMENT_SCOPE_SYSTEM_WIDE,
+                                                                 nameW.c_str(), keyW.c_str()) != FALSE;
+        const bool defSys = WcsSetDefaultColorProfile(WCS_PROFILE_MANAGEMENT_SCOPE_SYSTEM_WIDE, keyW.c_str(),
+                                                      CPT_ICC, CPST_NONE, 0, nameW.c_str()) != FALSE;
+        sysOk = sysOk || (assocSys && defSys);
+    }
+
+    bool userOk = false;
+    if (ids.valid) {
+        userOk = SUCCEEDED(ColorProfileAddDisplayAssociation(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER,
+                                                           nameW.c_str(), ids.adapterId, ids.sourceId,
+                                                           TRUE, FALSE));
+    }
+    if (!devKey.isEmpty()) {
+        const std::wstring keyW = devKey.toStdWString();
+        const bool assocUsr = WcsAssociateColorProfileWithDevice(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER,
+                                                                 nameW.c_str(), keyW.c_str()) != FALSE;
+        const bool defUsr = WcsSetDefaultColorProfile(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, keyW.c_str(),
+                                                      CPT_ICC, CPST_NONE, 0, nameW.c_str()) != FALSE;
+        userOk = userOk || (assocUsr && defUsr);
+
+        // If SYSTEM_WIDE couldn't be written (non-elevated), switch this display to per-user scope so Windows applies it.
+        WcsSetUsePerUserProfiles(keyW.c_str(), kClassMonitor, sysOk ? FALSE : TRUE);
+    }
+
+    // 4. Activate profile on GDI display DC (matches ColorProfileImport.SetActiveColorProfile)
+    HDC hdc = CreateDCW(L"DISPLAY", devName.toStdWString().c_str(), nullptr, nullptr);
+    if (hdc) {
+        if (SetICMProfileW(hdc, const_cast<LPWSTR>(targetPath.toStdWString().c_str()))) {
+            ok = true;
+        }
+        DeleteDC(hdc);
+    }
+    if (sysOk || userOk) {
+        ok = true;
+    }
+
+    // 5. Immediately apply embedded ICC VCGT calibration curve to GPU LUT so calibration takes effect instantly
+    std::array<uint16_t, 768> vcgt{};
+    m_originalRamp = parseIccVcgtRamp(targetPath, vcgt) ? vcgt : buildIdentityRamp();
+    m_hasOriginalRamp = true;
+    if (!m_colorEnhanceEnabled) {
+        if (win32WriteGammaRamp(m_originalRamp)) {
+            ok = true;
+        }
+    }
+#elif defined(Q_OS_LINUX)
+    QSettings s;
+    s.setValue(QStringLiteral("display/linuxIccPath"), filePath);
+    std::array<uint16_t, 768> vcgt{};
+    m_originalRamp = parseIccVcgtRamp(filePath, vcgt) ? vcgt : buildIdentityRamp();
+    m_hasOriginalRamp = true;
+    if (!m_colorEnhanceEnabled && m_colorEnhanceSupported) {
+        // Approximate VCGT mid-tone channel gamma on X11 via xrandr
+        auto chGamma = [&](int ch) -> double {
+            const double mid = std::clamp(m_originalRamp[ch * 256 + 128] / 65535.0, 0.05, 0.98);
+            const double base = 128.0 / 255.0;
+            return std::clamp(std::log(mid) / std::log(base), 0.4, 2.5);
+        };
+        QProcess::startDetached(
+            QStringLiteral("xrandr"),
+            {QStringLiteral("--gamma"),
+             QStringLiteral("%1:%2:%3").arg(chGamma(0), 0, 'f', 3).arg(chGamma(1), 0, 'f', 3).arg(chGamma(2), 0, 'f', 3),
+             QStringLiteral("--brightness"), QStringLiteral("1.0")});
+    }
+    ok = true;
+#endif
+
+    queryIccProfiles();
+    emit toastRequested(ok ? QStringLiteral("已应用出厂/校色配置文件：%1").arg(fileName)
+                           : QStringLiteral("应用色彩配置文件失败：%1").arg(fileName),
+                        !ok);
+    return ok;
+}
+
+void DisplayController::applyFactoryCalibration()
+{
+    if (m_calibrationBusy) {
+        return;
+    }
+
+    QString fname;
+    const QString foundPath = findFactoryProfilePath(&fname);
+    if (!foundPath.isEmpty()) {
+        // If user has only a non-SN fallback while BIOS SN exists, check if it's an exact SN/ColorProfile match;
+        // if an exact match exists, apply immediately offline; otherwise try fetching SN profile first.
+        const int rank = factoryMatchRank(fname, m_biosSerial);
+        if (rank <= 3 || m_biosSerial.isEmpty()) {
+            applyCalibrationFromPath(foundPath, fname);
+            return;
+        }
+    }
+
+    if (!m_biosSerial.isEmpty()) {
+        fetchAndApplyOfficialCalibration();
+        return;
+    }
+
+    if (!foundPath.isEmpty()) {
+        applyCalibrationFromPath(foundPath, fname);
+    } else {
+        emit toastRequested(QStringLiteral("未找到可用的 ICC 校色配置文件"), true);
+    }
+}
+
+void DisplayController::fetchAndApplyOfficialCalibration()
+{
+    if (m_calibrationBusy || m_biosSerial.isEmpty()) {
+        return;
+    }
+    if (!m_nam) {
+        m_nam = new QNetworkAccessManager(this);
+    }
+
+    m_calibrationBusy = true;
+    emit iccChanged();
+
+    QUrl apiUrl(QStringLiteral("http://112.80.53.142:3080/storage/mfg/CalibrationFiles.php"));
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("deviceSn"), m_biosSerial);
+    query.addQueryItem(QStringLiteral("deviceModel"), QStringLiteral("ModelX"));
+    query.addQueryItem(QStringLiteral("firmwareVersion"), QStringLiteral("1.0.0"));
+    apiUrl.setQuery(query);
+
+    QNetworkRequest req(apiUrl);
+    req.setTransferTimeout(10000);
+    QNetworkReply *metaReply = m_nam->get(req);
+
+    QObject::connect(metaReply, &QNetworkReply::finished, this, [this, metaReply]() {
+        metaReply->deleteLater();
+        auto finishFail = [&](const QString &msg) {
+            m_calibrationBusy = false;
+            // Fallback to any non-sRGB local monitor profile if network fetch failed
+            QString fbName;
+            const QString fbPath = findFactoryProfilePath(&fbName);
+            emit iccChanged();
+            if (!fbPath.isEmpty()) {
+                applyCalibrationFromPath(fbPath, fbName);
+            } else {
+                emit toastRequested(msg, true);
+            }
+        };
+
+        if (metaReply->error() != QNetworkReply::NoError) {
+            finishFail(QStringLiteral("获取官方校色配置文件失败：%1").arg(metaReply->errorString()));
+            return;
+        }
+
+        const QJsonDocument doc = QJsonDocument::fromJson(metaReply->readAll());
+        const QJsonObject root = doc.object();
+        const QJsonArray dataArr = root.value(QStringLiteral("data")).toArray();
+        if (root.value(QStringLiteral("code")).toInt() != 200 || dataArr.isEmpty()) {
+            finishFail(QStringLiteral("官方服务器未返回当前机型的校色文件"));
+            return;
+        }
+
+        const QJsonObject item = dataArr.first().toObject();
+        const QString safeName = QFileInfo(item.value(QStringLiteral("fileName")).toString()).fileName();
+        const QString dlUrl = item.value(QStringLiteral("downloadUrl")).toString();
+        const QString expectedMd5 = item.value(QStringLiteral("md5")).toString().trimmed().toLower();
+        if (safeName.isEmpty() || dlUrl.isEmpty()
+            || (!safeName.endsWith(QLatin1String(".icm"), Qt::CaseInsensitive)
+                && !safeName.endsWith(QLatin1String(".icc"), Qt::CaseInsensitive))) {
+            finishFail(QStringLiteral("官方校色文件元数据无效"));
+            return;
+        }
+
+        QNetworkRequest dlReq{QUrl(dlUrl)};
+        dlReq.setTransferTimeout(15000);
+        QNetworkReply *fileReply = m_nam->get(dlReq);
+        QObject::connect(fileReply, &QNetworkReply::finished, this,
+                         [this, fileReply, safeName, expectedMd5, finishFail]() {
+            fileReply->deleteLater();
+            if (fileReply->error() != QNetworkReply::NoError) {
+                finishFail(QStringLiteral("下载校色文件失败：%1").arg(fileReply->errorString()));
+                return;
+            }
+            const QByteArray bytes = fileReply->readAll();
+            if (bytes.size() <= 1024 || !isMonitorRgbIccBytes(bytes)) {
+                finishFail(QStringLiteral("下载的校色文件格式无效"));
+                return;
+            }
+            if (!expectedMd5.isEmpty()) {
+                const QString actualMd5 = QString::fromLatin1(
+                    QCryptographicHash::hash(bytes, QCryptographicHash::Md5).toHex()).toLower();
+                if (actualMd5 != expectedMd5) {
+                    finishFail(QStringLiteral("校色文件 MD5 校验失败"));
+                    return;
+                }
+            }
+
+            const QString dirPath = localCalibrationDir();
+            QDir().mkpath(dirPath);
+            const QString destPath = QDir::toNativeSeparators(dirPath + QLatin1Char('/') + safeName);
+            QFile out(destPath);
+            if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) || out.write(bytes) != bytes.size()) {
+                finishFail(QStringLiteral("保存校色文件失败：%1").arg(destPath));
+                return;
+            }
+            out.close();
+
+            m_calibrationBusy = false;
+            applyCalibrationFromPath(destPath, safeName);
+        });
+    });
 }
 
 void DisplayController::applyIccProfileByIndex(int index)
@@ -677,33 +1545,5 @@ void DisplayController::applyIccProfileByIndex(int index)
         emit toastRequested(QStringLiteral("未找到可应用的 ICC 校色配置文件"), true);
         return;
     }
-    const QString path = m_iccPaths.at(index);
-    const QString fileName = m_iccNames.at(index);
-    bool ok = false;
-#ifdef Q_OS_WINDOWS
-    const QString devName = primaryDisplayDeviceName();
-    const QString devKey = primaryMonitorDeviceKey(devName);
-    if (!devKey.isEmpty()) {
-        const std::wstring keyW = devKey.toStdWString();
-        const std::wstring nameW = fileName.toStdWString();
-        WcsAssociateColorProfileWithDevice(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, nameW.c_str(), keyW.c_str());
-        if (WcsSetDefaultColorProfile(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, keyW.c_str(),
-                                      CPT_ICC, CPST_NONE, 0, nameW.c_str())) {
-            ok = true;
-        }
-    }
-    HDC hdc = CreateDCW(L"DISPLAY", devName.toStdWString().c_str(), nullptr, nullptr);
-    if (hdc) {
-        if (SetICMProfileW(hdc, const_cast<LPWSTR>(path.toStdWString().c_str()))) {
-            ok = true;
-        }
-        DeleteDC(hdc);
-    }
-#endif
-    m_activeIccName = fileName;
-    m_calibrationActive = fileName.compare(QLatin1String("sRGB Color Space Profile.icm"), Qt::CaseInsensitive) != 0;
-    emit iccChanged();
-    emit toastRequested(ok ? QStringLiteral("已应用色彩配置文件：%1").arg(fileName)
-                           : QStringLiteral("应用色彩配置文件失败：%1").arg(fileName),
-                        !ok);
+    applyCalibrationFromPath(m_iccPaths.at(index), m_iccNames.at(index));
 }

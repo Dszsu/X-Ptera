@@ -551,7 +551,7 @@ int main(int argc, char *argv[])
     auto bindScreenSignals = [&display](QScreen *scr) {
         if (!scr) return;
         QObject::connect(scr, &QScreen::refreshRateChanged, &display,
-                         [&display](qreal) { display.refreshDisplayInfo(); },
+                         &DisplayController::refreshDisplayInfo,
                          Qt::UniqueConnection);
     };
     bindScreenSignals(app.primaryScreen());

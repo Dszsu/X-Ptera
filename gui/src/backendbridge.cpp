@@ -834,10 +834,14 @@ void BackendBridge::handleSysEvent(uint32_t kind, int32_t value)
     } else if (kind == 2) { // PrecisionTouchPad registry notification
         const bool nextAvail = (value >= 0);
         const bool nextEn = nextAvail ? (value == 1) : m_touchpadEnabled;
+        const bool stateChanged = nextAvail && (m_touchpadEnabled != nextEn);
         if (m_touchpadAvailable != nextAvail || m_touchpadEnabled != nextEn) {
             m_touchpadAvailable = nextAvail;
             m_touchpadEnabled = nextEn;
             changed = true;
+        }
+        if (stateChanged && m_osdEnabled) {
+            emitModeOsd(QStringLiteral("touchPad"), QString(), m_touchpadEnabled);
         }
     } else if (kind == 3) { // Camera
         const bool nextAvail = (value >= 0);
@@ -982,8 +986,12 @@ void BackendBridge::setTouchpadEnabled(bool enabled)
             } else if (actual >= 0) {
                 m_touchpadEnabled = (actual == 1);
                 appendLog(m_touchpadEnabled ? QStringLiteral("[OK] touchpad on") : QStringLiteral("[OK] touchpad off"));
+                if (m_touchpadEnabled != prev) {
+                    emitModeOsd(QStringLiteral("touchPad"), QString(), m_touchpadEnabled);
+                }
             } else {
                 appendLog(enabled ? QStringLiteral("[OK] touchpad on") : QStringLiteral("[OK] touchpad off"));
+                emitModeOsd(QStringLiteral("touchPad"), QString(), m_touchpadEnabled);
             }
             emit deviceTogglesChanged();
         }, Qt::QueuedConnection);
@@ -1023,7 +1031,7 @@ void BackendBridge::setCameraEnabled(bool enabled)
                                                     : QStringLiteral("网络摄像头已禁用"),
                                     false);
             } else if (rc == -3) {
-                emit toastRequested(QStringLiteral("已取消管理员授权，摄像头状态未变更"), false);
+                emit toastRequested(QStringLiteral("已取消切换，摄像头状态未变更"), false);
             } else {
                 emit toastRequested(QStringLiteral("切换网络摄像头失败"), true);
             }

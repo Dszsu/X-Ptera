@@ -95,6 +95,7 @@ Controls.ScrollView {
     ColumnLayout {
         width: page.availableWidth
         spacing: 14
+        FastWheelHandler { flickable: page.contentItem }
 
         // === Card 1: Live Keyboard Preview + Master Power & Brightness ===
         Card {

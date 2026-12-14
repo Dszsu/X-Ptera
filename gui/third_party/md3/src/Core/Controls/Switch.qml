@@ -46,87 +46,92 @@ Item {
             Rectangle {
                 anchors.fill: parent
                 radius: 16
-                
+
                 color: {
                     if (!control.enabled) {
-                        return control.checked ? control.disabledColor(0.12) : control.disabledColor(0.12)
+                        return control.disabledColor(0.12)
                     }
                     return control.checked ? _colors.primary : control.primaryAlpha(0.12)
                 }
-                
-                border.width: control.checked ? 0 : 2
+
+                // Keep constant border.width so Qt Quick never snaps border geometry mid-transition;
+                // match border.color to track fill when checked (or transparent when disabled).
+                border.width: 2
                 border.color: {
                     if (!control.enabled) {
                         return control.checked ? "transparent" : control.disabledColor(0.12)
                     }
                     return control.checked ? _colors.primary : control.primaryAlpha(0.68)
                 }
-                
-                Behavior on color { ColorAnimation { duration: 150 } }
-                Behavior on border.color { ColorAnimation { duration: 150 } }
+
+                Behavior on color { ColorAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                Behavior on border.color { ColorAnimation { duration: 140; easing.type: Easing.OutCubic } }
             }
-            
-            // Thumb
-            Rectangle {
-                id: thumb
-                width: control.checked ? 24 : 16
-                height: width
-                radius: width / 2
-                
+
+            // Thumb slot: horizontal position depends ONLY on control.checked so press scaling
+            // never mutates target x mid-animation and restarts Behavior on x.
+            Item {
+                id: thumbSlot
+                width: 28
+                height: 28
                 anchors.verticalCenter: parent.verticalCenter
-                // Calculate x position based on state
-                // Unchecked: left margin 8 (center of 16px thumb is at 8+8=16 from left? No.)
-                // Track width 52. 
-                // Unchecked: Thumb (16) is at left with some margin. MD3: 7px margin for 16px thumb?
-                // Let's align centers. 
-                // Unchecked center x: 16 (approx)
-                // Checked center x: 52 - 16 = 36 (approx)
-                
-                x: control.checked ? (parent.width - width - 4) : 8 // Simple positioning
-                // Refined positioning:
-                // Unchecked: margin 8 roughly implies x=8 if width=16. (Outline border is 2)
-                // Checked: margin 4 roughly implies x=52-24-4 = 24.
-                
-                Behavior on x { NumberAnimation { duration: 150; easing.type: Easing.OutQuad } }
-                Behavior on width { NumberAnimation { duration: 150; easing.type: Easing.OutQuad } }
-                
-                color: {
-                    if (!control.enabled) {
-                        return control.checked ? _colors.surface : control.disabledColor(0.38)
-                    }
-                    return control.checked ? _colors.onPrimaryColor : _colors.primary
+                x: control.checked ? (parent.width - width - 2) : 2
+
+                Behavior on x {
+                    NumberAnimation { duration: 170; easing.type: Easing.OutCubic }
                 }
-                
-                // Icon (Checkmark)
+
+                Rectangle {
+                    id: thumb
+                    readonly property bool isPressed: control.enabled && switchRipple.pressed
+                    anchors.centerIn: parent
+                    width: 24
+                    height: 24
+                    radius: 12
+                    antialiasing: true
+
+                    scale: isPressed ? (26.0 / 24.0) : (control.checked ? 1.0 : (16.0 / 24.0))
+                    Behavior on scale {
+                        NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+                    }
+
+                    color: {
+                        if (!control.enabled) {
+                            return control.checked ? _colors.surface : control.disabledColor(0.38)
+                        }
+                        return control.checked ? _colors.onPrimaryColor : _colors.primary
+                    }
+                    Behavior on color { ColorAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                }
+
+                // Checkmark rendered with pure opacity transition inside thumbSlot (avoids glyph rescale hitches)
                 Text {
                     id: iconItem
                     anchors.centerIn: parent
                     text: control.icon
                     font.family: Theme.iconFont.name
                     font.pixelSize: 16
-                    visible: control.showIcon
-                    
-                    // Scale animation for appearance
-                    scale: control.checked ? 1 : 0
-                    Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutBack } }
-                    
+                    visible: control.showIcon && opacity > 0.01
+                    opacity: control.checked ? 1.0 : 0.0
+                    Behavior on opacity {
+                        NumberAnimation { duration: 120; easing.type: Easing.OutCubic }
+                    }
+
                     color: {
                         if (!control.enabled) return control.disabledColor(0.38)
-                        // In MD3, Checked icon on OnPrimary thumb is Primary color
                         return _colors.primary
                     }
                 }
-
-                Behavior on color { ColorAnimation { duration: 150 } }
             }
-            
+
             // Ripple
             Ripple {
+                id: switchRipple
                 anchors.fill: parent
                 clipRadius: 16
                 enabled: control.enabled
                 rippleColor: _colors.primary
-                
+
                 onClicked: {
                     var next = !control.checked
                     if (control.autoToggle) {

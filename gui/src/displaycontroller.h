@@ -7,13 +7,15 @@
 #include <array>
 #include <cstdint>
 
+class QNetworkAccessManager;
+
 struct ColorEnhancePreset {
-    int brightness = 50;      // 10..100 (default 50 -> 1.0x)
-    int temperature = 6500;   // 3000..10000 K
-    double saturation = 1.0;  // 0.0..2.0
-    double contrast = 1.0;    // 0.5..1.5
-    double gamma = 1.0;       // 0.5..2.0
-    int red = 128;            // 50..200 (default 128 -> 1.0x)
+    int brightness = 50;      // 30..100 (default 50 -> 1.0x)
+    int temperature = 6500;   // 4000..20000 K
+    double saturation = 1.0;  // 0.0..5.0
+    double contrast = 1.0;    // 0.2..5.0
+    double gamma = 1.0;       // 0.1..2.5
+    int red = 128;            // 70..245 (default 128 -> 1.0x)
     int green = 128;
     int blue = 128;
 };
@@ -43,7 +45,11 @@ class DisplayController : public QObject
     // Color Calibration / ICC profiles
     Q_PROPERTY(QStringList iccProfileNames READ iccProfileNames NOTIFY iccChanged)
     Q_PROPERTY(QString activeIccProfile READ activeIccProfile NOTIFY iccChanged)
+    Q_PROPERTY(QString factoryIccProfile READ factoryIccProfile NOTIFY iccChanged)
     Q_PROPERTY(bool calibrationActive READ calibrationActive NOTIFY iccChanged)
+    Q_PROPERTY(bool calibrationBusy READ calibrationBusy NOTIFY iccChanged)
+    Q_PROPERTY(bool canApplyCalibration READ canApplyCalibration NOTIFY iccChanged)
+    Q_PROPERTY(QString biosSerial READ biosSerial CONSTANT)
 
 public:
     explicit DisplayController(bool allowApplyOnStartup, QObject *parent = nullptr);
@@ -67,7 +73,11 @@ public:
 
     QStringList iccProfileNames() const { return m_iccNames; }
     QString activeIccProfile() const { return m_activeIccName; }
+    QString factoryIccProfile() const { return m_factoryIccName; }
     bool calibrationActive() const { return m_calibrationActive; }
+    bool calibrationBusy() const { return m_calibrationBusy; }
+    bool canApplyCalibration() const;
+    QString biosSerial() const { return m_biosSerial; }
 
     Q_INVOKABLE void refreshDisplayInfo();
     Q_INVOKABLE void setRefreshRate(int hz);
@@ -80,6 +90,7 @@ public:
     Q_INVOKABLE void resetColorEnhance();
 
     Q_INVOKABLE void applyStandardCalibration();
+    Q_INVOKABLE void applyFactoryCalibration();
     Q_INVOKABLE void applyIccProfileByIndex(int index);
 
     void handlePowerStateChanged(bool acOnline);
@@ -100,6 +111,9 @@ private:
     void restoreOriginalGamma();
     void applyAutoRefreshForPower(bool acOnline);
     void queryIccProfiles();
+    QString findFactoryProfilePath(QString *outName = nullptr) const;
+    bool applyCalibrationFromPath(const QString &filePath, const QString &fileName);
+    void fetchAndApplyOfficialCalibration();
 
     QVariantList m_refreshRates;
     int m_currentRefreshRate = 0;
@@ -114,10 +128,15 @@ private:
     bool m_hasOriginalRamp = false;
     std::array<uint16_t, 768> m_originalRamp{};
 
+    QString m_biosSerial;
     QStringList m_iccNames;
     QStringList m_iccPaths;
     QString m_activeIccName;
+    QString m_activeIccPath;
+    QString m_factoryIccName;
     bool m_calibrationActive = false;
+    bool m_calibrationBusy = false;
+    QNetworkAccessManager *m_nam = nullptr;
 };
 
 #endif

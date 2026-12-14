@@ -50,6 +50,7 @@ Controls.ScrollView {
     ColumnLayout {
         width: page.availableWidth
         spacing: 18
+        FastWheelHandler { flickable: page.contentItem }
 
         // === Hero Card: Subtle Tonal MD3 Header + Quick Cool + 4-Mode Selector ===
         Rectangle {

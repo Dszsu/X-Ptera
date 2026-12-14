@@ -12,7 +12,9 @@ Item {
     property bool selected: false // For filter chips
     property bool autoToggle: true
     property bool showCloseIcon: type === "input"
-    property bool enabled: true
+
+    scale: pressed ? 0.96 : 1.0
+    Behavior on scale { NumberAnimation { duration: 100; easing.type: Easing.OutCubic } }
     
     // Signals
     signal clicked()
@@ -69,8 +71,8 @@ Item {
     }
 
     // State
-    property bool hovered: enabled && mouseArea.containsMouse
-    property bool pressed: enabled && mouseArea.pressed
+    property bool hovered: enabled && chipRipple.containsMouse
+    property bool pressed: enabled && chipRipple.pressed
 
     // Background & Border
     Rectangle {
@@ -81,8 +83,8 @@ Item {
         border.width: (type === "filter" && selected) ? 0 : 1
         border.color: outlineColor
 
-        Behavior on color { ColorAnimation { duration: 150 } }
-        Behavior on border.color { ColorAnimation { duration: 150 } }
+        Behavior on color { ColorAnimation { duration: 140; easing.type: Easing.OutCubic } }
+        Behavior on border.color { ColorAnimation { duration: 140; easing.type: Easing.OutCubic } }
 
         // State Layer
         Rectangle {
@@ -94,11 +96,12 @@ Item {
                 if (hovered) return _state.hoverStateLayerOpacity
                 return 0
             }
-            Behavior on opacity { NumberAnimation { duration: 150 } }
+            Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
         }
 
         // Ripple
         Ripple {
+            id: chipRipple
             anchors.fill: parent
             clipRadius: background.radius
             enabled: control.enabled
@@ -212,15 +215,6 @@ Item {
                 return 16
             }
         }
-    }
-    
-    // MouseArea for hover state (Ripple handles click)
-    MouseArea {
-        id: mouseArea
-        anchors.fill: parent
-        enabled: false 
-        hoverEnabled: true
-        acceptedButtons: Qt.NoButton
     }
 }
 

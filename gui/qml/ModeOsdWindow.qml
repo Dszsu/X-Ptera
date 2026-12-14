@@ -65,17 +65,22 @@ Window {
 
         if (isPreview) {
             fadeInAnim.stop()
+            pulseAnim.stop()
             tile.opacity = 1.0
+            tile.scale = 1.0
             osdWin.visible = true
             return
         }
 
         if (!osdWin.visible) {
+            pulseAnim.stop()
             tile.opacity = 0.0
+            tile.scale = 0.90
             osdWin.visible = true
             fadeInAnim.restart()
         } else {
             tile.opacity = 1.0
+            pulseAnim.restart()
         }
         holdTimer.restart()
     }
@@ -87,22 +92,51 @@ Window {
         onTriggered: fadeOutAnim.restart()
     }
 
-    NumberAnimation {
+    ParallelAnimation {
         id: fadeInAnim
-        target: tile
-        property: "opacity"
-        from: 0.0; to: 1.0
-        duration: 120
-        easing.type: Easing.OutCubic
+        NumberAnimation {
+            target: tile
+            property: "opacity"
+            from: 0.0; to: 1.0
+            duration: 130
+            easing.type: Easing.OutQuad
+        }
+        NumberAnimation {
+            target: tile
+            property: "scale"
+            from: 0.90; to: 1.0
+            duration: 170
+            easing.type: Easing.OutBack
+            easing.overshoot: 0.55
+        }
     }
 
     NumberAnimation {
-        id: fadeOutAnim
+        id: pulseAnim
         target: tile
-        property: "opacity"
-        to: 0.0
-        duration: 180
-        easing.type: Easing.InCubic
+        property: "scale"
+        from: 0.92; to: 1.0
+        duration: 140
+        easing.type: Easing.OutBack
+        easing.overshoot: 0.5
+    }
+
+    ParallelAnimation {
+        id: fadeOutAnim
+        NumberAnimation {
+            target: tile
+            property: "opacity"
+            to: 0.0
+            duration: 150
+            easing.type: Easing.InQuad
+        }
+        NumberAnimation {
+            target: tile
+            property: "scale"
+            to: 0.94
+            duration: 150
+            easing.type: Easing.InQuad
+        }
         onFinished: {
             osdWin.visible = false
             osdWin.dismissed()
@@ -120,12 +154,71 @@ Window {
 
         // Mode & Quick-Cool icon
         Text {
-            visible: osdWin.osdKind !== "numLock"
+            visible: osdWin.osdKind !== "numLock" && osdWin.osdKind !== "touchPad"
             anchors.centerIn: parent
             text: osdWin.modeIcon
             font.family: Theme.iconFont.name
             font.pixelSize: 74
             color: (osdWin.osdKind === "quickCool" && !osdWin.osdQuickCool) ? "#9CA3AF" : "#FFFFFF"
+        }
+
+        // Official-style TouchPad indicator (rounded pad + split left/right click zones)
+        Item {
+            visible: osdWin.osdKind === "touchPad"
+            anchors.centerIn: parent
+            width: 86
+            height: 60
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.leftMargin: 3
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 3
+                width: 39
+                height: 19
+                bottomLeftRadius: 7
+                antialiasing: true
+                color: osdWin.osdQuickCool ? "#1CA892" : "#9CA3AF"
+            }
+
+            Rectangle {
+                anchors.right: parent.right
+                anchors.rightMargin: 3
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 3
+                width: 39
+                height: 19
+                bottomRightRadius: 7
+                antialiasing: true
+                color: osdWin.osdQuickCool ? "#1CA892" : "#9CA3AF"
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: 3
+                anchors.rightMargin: 3
+                y: 35
+                height: 3
+                color: "#FFFFFF"
+            }
+
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 38
+                width: 2.8
+                height: 19
+                color: "#FFFFFF"
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                radius: 10
+                antialiasing: true
+                color: "transparent"
+                border.width: 3.4
+                border.color: "#FFFFFF"
+            }
         }
 
         // Official-style [1][2][3] NumLock indicator
@@ -156,9 +249,9 @@ Window {
             }
         }
 
-        // Diagonal slash when Quick-Cool or NumLock is turned OFF (matching official toggle-off style)
+        // Diagonal slash when Quick-Cool, NumLock, or TouchPad is turned OFF (matching official toggle-off style)
         Rectangle {
-            visible: (osdWin.osdKind === "quickCool" || osdWin.osdKind === "numLock") && !osdWin.osdQuickCool
+            visible: (osdWin.osdKind === "quickCool" || osdWin.osdKind === "numLock" || osdWin.osdKind === "touchPad") && !osdWin.osdQuickCool
             anchors.centerIn: parent
             width: 84
             height: 5.5

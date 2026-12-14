@@ -29,8 +29,8 @@ mod imp {
     use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_NOTIFY,
-        REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME,
+        RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER,
+        HKEY_LOCAL_MACHINE, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME,
     };
     use windows::Win32::System::Threading::{
         CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE,
@@ -45,12 +45,12 @@ mod imp {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    fn open_notify_key(subkey: &str) -> Option<HKEY> {
+    fn open_notify_key(root: HKEY, subkey: &str) -> Option<HKEY> {
         let wide = to_wide(subkey);
         let mut hkey = HKEY::default();
         let err = unsafe {
             RegOpenKeyExW(
-                HKEY_CURRENT_USER,
+                root,
                 PCWSTR(wide.as_ptr()),
                 Some(0),
                 KEY_NOTIFY,
@@ -107,10 +107,12 @@ mod imp {
                 // 2. TouchPad registry change notification (instant, 0% CPU)
                 let (tp_key, tp_subtree) =
                     if let Some(k) = open_notify_key(
+                        HKEY_CURRENT_USER,
                         r"Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad\Status",
                     ) {
                         (Some(k), false)
                     } else if let Some(k) = open_notify_key(
+                        HKEY_CURRENT_USER,
                         r"Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad",
                     ) {
                         (Some(k), true)
@@ -135,16 +137,25 @@ mod imp {
                     arm_tp(k, ev);
                 }
 
-                // 3. ICC color profile association registry notification (instant, 0% CPU)
-                let icm_key = open_notify_key(
+                // 3. ICC color profile association registry notification (both per-user & system-wide)
+                let icm_user_key = open_notify_key(
+                    HKEY_CURRENT_USER,
                     r"Software\Microsoft\Windows NT\CurrentVersion\ICM\ProfileAssociations\Display",
                 )
                 .or_else(|| {
                     open_notify_key(
+                        HKEY_CURRENT_USER,
                         r"Software\Microsoft\Windows NT\CurrentVersion\ICM\ProfileAssociations",
                     )
                 });
-                let icm_event = icm_key.and_then(|_| {
+                let icm_user_event = icm_user_key.and_then(|_| {
+                    unsafe { CreateEventW(None, false, false, PCWSTR::null()) }.ok()
+                });
+                let icm_sys_key = open_notify_key(
+                    HKEY_LOCAL_MACHINE,
+                    r"SYSTEM\CurrentControlSet\Control\Class\{4d36e96e-e325-11ce-bfc1-08002be10318}",
+                );
+                let icm_sys_event = icm_sys_key.and_then(|_| {
                     unsafe { CreateEventW(None, false, false, PCWSTR::null()) }.ok()
                 });
                 let arm_icm = |k: HKEY, ev: HANDLE| {
@@ -158,11 +169,14 @@ mod imp {
                         )
                     };
                 };
-                if let (Some(k), Some(ev)) = (icm_key, icm_event) {
+                if let (Some(k), Some(ev)) = (icm_user_key, icm_user_event) {
+                    arm_icm(k, ev);
+                }
+                if let (Some(k), Some(ev)) = (icm_sys_key, icm_sys_event) {
                     arm_icm(k, ev);
                 }
 
-                // Build wait handle table: [stop_event, tp_event?, icm_event?]
+                // Build wait handle table: [stop_event, tp_event?, icm_user_event?, icm_sys_event?]
                 let mut handles: Vec<HANDLE> = vec![HANDLE(stop_raw as *mut c_void)];
                 let tp_slot = if let Some(ev) = tp_event {
                     let idx = handles.len() as u32;
@@ -171,7 +185,14 @@ mod imp {
                 } else {
                     None
                 };
-                let icm_slot = if let Some(ev) = icm_event {
+                let icm_user_slot = if let Some(ev) = icm_user_event {
+                    let idx = handles.len() as u32;
+                    handles.push(ev);
+                    Some(idx)
+                } else {
+                    None
+                };
+                let icm_sys_slot = if let Some(ev) = icm_sys_event {
                     let idx = handles.len() as u32;
                     handles.push(ev);
                     Some(idx)
@@ -191,9 +212,14 @@ mod imp {
                         if let (Some(k), Some(ev)) = (tp_key, tp_event) {
                             arm_tp(k, ev);
                         }
-                    } else if Some(idx) == icm_slot {
+                    } else if Some(idx) == icm_user_slot {
                         callback(SYS_EVENT_ICC, 0, user_raw as *mut c_void);
-                        if let (Some(k), Some(ev)) = (icm_key, icm_event) {
+                        if let (Some(k), Some(ev)) = (icm_user_key, icm_user_event) {
+                            arm_icm(k, ev);
+                        }
+                    } else if Some(idx) == icm_sys_slot {
+                        callback(SYS_EVENT_ICC, 0, user_raw as *mut c_void);
+                        if let (Some(k), Some(ev)) = (icm_sys_key, icm_sys_event) {
                             arm_icm(k, ev);
                         }
                     } else {
@@ -210,10 +236,16 @@ mod imp {
                 if let Some(ev) = tp_event {
                     let _ = unsafe { CloseHandle(ev) };
                 }
-                if let Some(k) = icm_key {
+                if let Some(k) = icm_user_key {
                     let _ = unsafe { RegCloseKey(k) };
                 }
-                if let Some(ev) = icm_event {
+                if let Some(ev) = icm_user_event {
+                    let _ = unsafe { CloseHandle(ev) };
+                }
+                if let Some(k) = icm_sys_key {
+                    let _ = unsafe { RegCloseKey(k) };
+                }
+                if let Some(ev) = icm_sys_event {
                     let _ = unsafe { CloseHandle(ev) };
                 }
                 if com_ok {

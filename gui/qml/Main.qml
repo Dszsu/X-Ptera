@@ -16,9 +16,11 @@ Controls.ApplicationWindow {
     flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinimizeButtonHint | Qt.WindowMaximizeButtonHint
     color: "transparent"
 
-    readonly property bool isMaximized: root.visibility === Window.Maximized
+    property bool isMaximized: root.visibility === Window.Maximized
     property bool trayAvailable: false
     property int currentPage: InitialPage
+    property int prevPage: InitialPage
+    property int pageSlideDir: 1
     property string pendingMuxCode: ""
     property string pendingMuxLabel: ""
     property bool splashDismissed: (IsScreenshotMode || StartInTray) && !TestSplash
@@ -64,6 +66,10 @@ Controls.ApplicationWindow {
                 showModeOsd("numLock", "", true, true)
             } else if (TestOsdMode === "numlock-off") {
                 showModeOsd("numLock", "", false, true)
+            } else if (TestOsdMode === "touchpad-on") {
+                showModeOsd("touchPad", "", true, true)
+            } else if (TestOsdMode === "touchpad-off") {
+                showModeOsd("touchPad", "", false, true)
             } else {
                 showModeOsd("mode", TestOsdMode, false, true)
             }
@@ -209,9 +215,8 @@ Controls.ApplicationWindow {
         color: Theme.color.background
         clip: true
         opacity: (IsScreenshotMode || StartInTray) ? 1.0 : 0.0
-        scale: (IsScreenshotMode || StartInTray) ? 1.0 : 0.975
 
-        Behavior on color { ColorAnimation { duration: 240; easing.type: Easing.OutCubic } }
+        Behavior on color { ColorAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
         Component.onCompleted: {
             if (!IsScreenshotMode && !StartInTray) {
@@ -219,10 +224,13 @@ Controls.ApplicationWindow {
             }
         }
 
-        ParallelAnimation {
+        NumberAnimation {
             id: enterWinAnim
-            NumberAnimation { target: windowFrame; property: "opacity"; to: 1.0; duration: 220; easing.type: Easing.OutCubic }
-            NumberAnimation { target: windowFrame; property: "scale"; to: 1.0; duration: 240; easing.type: Easing.OutCubic }
+            target: windowFrame
+            property: "opacity"
+            to: 1.0
+            duration: 180
+            easing.type: Easing.OutQuint
         }
 
         RowLayout {
@@ -230,7 +238,6 @@ Controls.ApplicationWindow {
             anchors.fill: parent
             spacing: 0
             opacity: root.showSplash ? 0.0 : 1.0
-            scale: root.showSplash ? 0.985 : 1.0
 
             // === Authentic MD3 Navigation Drawer (matches outer left rounded corners!) ===
             Rectangle {
@@ -241,7 +248,7 @@ Controls.ApplicationWindow {
                 topRightRadius: 0
                 bottomRightRadius: 0
                 color: Theme.color.surfaceContainerLow
-                Behavior on color { ColorAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                Behavior on color { ColorAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
                 Rectangle {
                     anchors.top: parent.top
@@ -284,7 +291,7 @@ Controls.ApplicationWindow {
                             height: 34
                             radius: 10
                             color: Theme.color.primary
-                            Behavior on color { ColorAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                            Behavior on color { ColorAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
                             // Crisp minimalist geometric "X" mark for 16X
                             Item {
@@ -343,8 +350,8 @@ Controls.ApplicationWindow {
                             y: root.currentPage * 56
                             color: Theme.color.primaryContainer
 
-                            Behavior on y { NumberAnimation { duration: 280; easing.type: Easing.OutQuint } }
-                            Behavior on color { ColorAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                            Behavior on y { NumberAnimation { duration: 220; easing.type: Easing.OutQuint } }
+                            Behavior on color { ColorAnimation { duration: 180; easing.type: Easing.OutCubic } }
                         }
 
                         Column {
@@ -358,6 +365,8 @@ Controls.ApplicationWindow {
                                     width: parent.width
                                     height: 50
                                     readonly property bool active: root.currentPage === index
+                                    scale: navRipple.pressed ? 0.975 : 1.0
+                                    Behavior on scale { NumberAnimation { duration: 100; easing.type: Easing.OutCubic } }
 
                                     Rectangle {
                                         anchors.fill: parent
@@ -706,18 +715,18 @@ Controls.ApplicationWindow {
                         NumberAnimation {
                             target: pageStack
                             property: "opacity"
-                            from: 0.0
+                            from: 0.35
                             to: 1.0
-                            duration: 210
-                            easing.type: Easing.OutCubic
+                            duration: 150
+                            easing.type: Easing.OutQuad
                         }
                         NumberAnimation {
                             target: pageStack
                             property: "y"
-                            from: 14
+                            from: root.pageSlideDir * 12
                             to: 0
-                            duration: 240
-                            easing.type: Easing.OutCubic
+                            duration: 220
+                            easing.type: Easing.OutQuint
                         }
                     }
 
@@ -727,11 +736,24 @@ Controls.ApplicationWindow {
                         height: parent.height
                         currentIndex: root.currentPage
                         onCurrentIndexChanged: {
-                            if (currentIndex === 1) pageHost.tuningLoaded = true
-                            else if (currentIndex === 2) pageHost.lightingLoaded = true
-                            else if (currentIndex === 3) pageHost.displayLoaded = true
-                            else if (currentIndex === 4) {
-                                pageHost.systemLoaded = true
+                            root.pageSlideDir = currentIndex >= root.prevPage ? 1 : -1
+                            root.prevPage = currentIndex
+
+                            var wasLazy = false
+                            if (currentIndex === 1 && !pageHost.tuningLoaded) {
+                                pageHost.tuningLoaded = true
+                                wasLazy = true
+                            } else if (currentIndex === 2 && !pageHost.lightingLoaded) {
+                                pageHost.lightingLoaded = true
+                                wasLazy = true
+                            } else if (currentIndex === 3 && !pageHost.displayLoaded) {
+                                pageHost.displayLoaded = true
+                                wasLazy = true
+                            } else if (currentIndex === 4) {
+                                if (!pageHost.systemLoaded) {
+                                    pageHost.systemLoaded = true
+                                    wasLazy = true
+                                }
                                 Backend.refreshDeviceToggles()
                             }
 
@@ -745,7 +767,14 @@ Controls.ApplicationWindow {
                                 Qt.callLater(function() { AppMemory.trim(false) })
                             }
                             if (!IsScreenshotMode) {
-                                pageEnterAnim.restart()
+                                pageEnterAnim.stop()
+                                if (wasLazy) {
+                                    pageStack.opacity = 0.35
+                                    pageStack.y = root.pageSlideDir * 12
+                                    Qt.callLater(function() { pageEnterAnim.restart() })
+                                } else {
+                                    pageEnterAnim.restart()
+                                }
                             }
                         }
 
@@ -791,35 +820,22 @@ Controls.ApplicationWindow {
 
         // === MD3 Expressive Initialization Splash & Transition Overlay ===
         // Automatically unloads via Loader after exit transition -> 0% idle CPU & 0 extra RAM!
+        // Zero full-window scaling for crisp 300Hz Software-renderer cross-fade.
         ParallelAnimation {
             id: splashExitAnim
             NumberAnimation {
                 target: splashLoader
                 property: "opacity"
                 from: 1.0; to: 0.0
-                duration: 280
-                easing.type: Easing.OutCubic
-            }
-            NumberAnimation {
-                target: splashLoader
-                property: "scale"
-                from: 1.0; to: 1.035
-                duration: 300
-                easing.type: Easing.OutCubic
+                duration: 180
+                easing.type: Easing.OutQuint
             }
             NumberAnimation {
                 target: mainWorkspace
                 property: "opacity"
                 from: 0.0; to: 1.0
-                duration: 320
-                easing.type: Easing.OutCubic
-            }
-            NumberAnimation {
-                target: mainWorkspace
-                property: "scale"
-                from: 0.985; to: 1.0
-                duration: 340
-                easing.type: Easing.OutCubic
+                duration: 210
+                easing.type: Easing.OutQuint
             }
             onFinished: {
                 root.splashDismissed = true

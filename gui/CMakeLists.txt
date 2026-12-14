@@ -19,6 +19,7 @@ if(MSVC)
 endif()
 
 set(APP_WIDGET_FILES
+    qml/md3/FastWheelHandler.qml
     qml/md3/Md3RingGauge.qml
     qml/md3/Md3FanCurveCanvas.qml
     qml/md3/Md3KeyboardPreview.qml
