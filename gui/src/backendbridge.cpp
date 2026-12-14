@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
@@ -11,6 +12,7 @@
 #include <QMetaObject>
 #include <QProcess>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
@@ -278,6 +280,180 @@ bool isOfficialControlCenterRunning()
 #endif
 }
 
+#ifdef Q_OS_WINDOWS
+constexpr wchar_t kAutoStartRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr wchar_t kAutoStartApprovedKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+constexpr wchar_t kAutoStartValueName[] = L"X-Ptera";
+
+QString desiredWindowsAutoStartCommand()
+{
+    const QString exe = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
+    return QStringLiteral("\"%1\" --tray").arg(exe);
+}
+
+bool queryOsAutoStartEnabled(QString *existingCmdOut = nullptr)
+{
+    DWORD type = 0;
+    DWORD cbData = 0;
+    LONG rc = RegGetValueW(HKEY_CURRENT_USER, kAutoStartRunKey, kAutoStartValueName,
+                           RRF_RT_REG_SZ, &type, nullptr, &cbData);
+    if (rc != ERROR_SUCCESS || cbData <= sizeof(wchar_t)) {
+        return false;
+    }
+    std::vector<wchar_t> buf(cbData / sizeof(wchar_t) + 1, 0);
+    rc = RegGetValueW(HKEY_CURRENT_USER, kAutoStartRunKey, kAutoStartValueName,
+                      RRF_RT_REG_SZ, &type, buf.data(), &cbData);
+    if (rc != ERROR_SUCCESS) {
+        return false;
+    }
+    const QString cmd = QString::fromWCharArray(buf.data()).trimmed();
+    if (cmd.isEmpty()) {
+        return false;
+    }
+    if (existingCmdOut) {
+        *existingCmdOut = cmd;
+    }
+
+    // Respect Windows Task Manager / Settings "StartupApproved" disable state (byte 0 == 0x03).
+    BYTE approved[12]{};
+    DWORD approvedLen = sizeof(approved);
+    if (RegGetValueW(HKEY_CURRENT_USER, kAutoStartApprovedKey, kAutoStartValueName,
+                     RRF_RT_REG_BINARY, nullptr, approved, &approvedLen) == ERROR_SUCCESS
+        && approvedLen >= 1 && (approved[0] == 0x03 || approved[0] == 0x01)) {
+        return false;
+    }
+    return true;
+}
+
+bool applyOsAutoStart(bool enabled, QString &errOut)
+{
+    if (enabled) {
+        HKEY hKey = nullptr;
+        LONG rc = RegCreateKeyExW(HKEY_CURRENT_USER, kAutoStartRunKey, 0, nullptr, 0,
+                                  KEY_SET_VALUE, nullptr, &hKey, nullptr);
+        if (rc != ERROR_SUCCESS) {
+            errOut = QStringLiteral("无法写入 Windows 开机自启注册表 (code=%1)").arg(rc);
+            return false;
+        }
+        const std::wstring cmd = desiredWindowsAutoStartCommand().toStdWString();
+        const DWORD bytes = static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t));
+        rc = RegSetValueExW(hKey, kAutoStartValueName, 0, REG_SZ,
+                            reinterpret_cast<const BYTE *>(cmd.c_str()), bytes);
+        RegCloseKey(hKey);
+        if (rc != ERROR_SUCCESS) {
+            errOut = QStringLiteral("写入开机自启项失败 (code=%1)").arg(rc);
+            return false;
+        }
+
+        // Clear any prior Task Manager disabled override so re-enabling takes effect immediately.
+        HKEY hApproved = nullptr;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, kAutoStartApprovedKey, 0, KEY_SET_VALUE, &hApproved) == ERROR_SUCCESS) {
+            RegDeleteValueW(hApproved, kAutoStartValueName);
+            RegCloseKey(hApproved);
+        }
+        return true;
+    }
+
+    HKEY hKey = nullptr;
+    LONG rc = RegOpenKeyExW(HKEY_CURRENT_USER, kAutoStartRunKey, 0, KEY_SET_VALUE, &hKey);
+    if (rc == ERROR_FILE_NOT_FOUND) {
+        return true;
+    }
+    if (rc != ERROR_SUCCESS) {
+        errOut = QStringLiteral("无法打开开机自启注册表项 (code=%1)").arg(rc);
+        return false;
+    }
+    rc = RegDeleteValueW(hKey, kAutoStartValueName);
+    RegCloseKey(hKey);
+    if (rc != ERROR_SUCCESS && rc != ERROR_FILE_NOT_FOUND) {
+        errOut = QStringLiteral("移除开机自启项失败 (code=%1)").arg(rc);
+        return false;
+    }
+    return true;
+}
+#elif defined(Q_OS_LINUX)
+QString linuxAutoStartDesktopPath()
+{
+    QString cfg = qEnvironmentVariable("XDG_CONFIG_HOME");
+    if (cfg.isEmpty()) {
+        cfg = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
+    }
+    if (cfg.isEmpty()) {
+        cfg = QDir::homePath() + QStringLiteral("/.config");
+    }
+    return cfg + QStringLiteral("/autostart/x-ptera.desktop");
+}
+
+bool queryOsAutoStartEnabled(QString *existingCmdOut = nullptr)
+{
+    QFile f(linuxAutoStartDesktopPath());
+    if (!f.exists() || !f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return false;
+    }
+    const QString text = QString::fromUtf8(f.readAll());
+    bool disabled = false;
+    for (const QString &line : text.split('\n')) {
+        const QString trimmed = line.trimmed();
+        if (trimmed.compare(QLatin1String("Hidden=true"), Qt::CaseInsensitive) == 0
+            || trimmed.compare(QLatin1String("X-GNOME-Autostart-enabled=false"), Qt::CaseInsensitive) == 0) {
+            disabled = true;
+        } else if (existingCmdOut && trimmed.startsWith(QLatin1String("Exec="))) {
+            *existingCmdOut = trimmed.mid(5).trimmed();
+        }
+    }
+    return !disabled;
+}
+
+bool applyOsAutoStart(bool enabled, QString &errOut)
+{
+    const QString path = linuxAutoStartDesktopPath();
+    if (!enabled) {
+        if (!QFile::exists(path) || QFile::remove(path)) {
+            return true;
+        }
+        errOut = QStringLiteral("无法移除自启文件: %1").arg(path);
+        return false;
+    }
+
+    const QFileInfo fi(path);
+    if (!QDir().mkpath(fi.absolutePath())) {
+        errOut = QStringLiteral("无法创建自启目录: %1").arg(fi.absolutePath());
+        return false;
+    }
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        errOut = QStringLiteral("无法写入自启文件: %1").arg(path);
+        return false;
+    }
+    const QString exe = QCoreApplication::applicationFilePath();
+    const QByteArray content = QStringLiteral(
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Version=1.0\n"
+        "Name=X-Ptera\n"
+        "Comment=Mechrevo YiLong 16X Hardware Control Center\n"
+        "Exec=\"%1\" --tray\n"
+        "Icon=x-ptera\n"
+        "Terminal=false\n"
+        "Categories=System;Utility;\n"
+        "X-GNOME-Autostart-enabled=true\n"
+    ).arg(exe).toUtf8();
+    if (f.write(content) != content.size()) {
+        errOut = QStringLiteral("写入自启文件不完整");
+        return false;
+    }
+    return true;
+}
+#else
+bool queryOsAutoStartEnabled(QString * = nullptr) { return false; }
+bool applyOsAutoStart(bool, QString &errOut)
+{
+    errOut = QStringLiteral("当前平台不支持开机自启动");
+    return false;
+}
+#endif
+
 bool fanTempsMonotonic(const QVariantList &curve, const QString &upKey, bool allowTailSentinel)
 {
     if (curve.size() != 10) {
@@ -502,6 +678,23 @@ BackendBridge::BackendBridge(QObject *parent)
 {
     QSettings settings;
     m_osdEnabled = settings.value(QStringLiteral("osd/enabled"), true).toBool();
+    QString existingCmd;
+    m_autoStartEnabled = queryOsAutoStartEnabled(&existingCmd);
+    // Keep the registered executable path fresh if the app was moved/reinstalled (skip under --screenshot).
+    if (m_autoStartEnabled && !QCoreApplication::arguments().contains(QStringLiteral("--screenshot"))) {
+#ifdef Q_OS_WINDOWS
+        if (existingCmd.compare(desiredWindowsAutoStartCommand(), Qt::CaseInsensitive) != 0) {
+            QString ignored;
+            applyOsAutoStart(true, ignored);
+        }
+#elif defined(Q_OS_LINUX)
+        const QString desiredExec = QStringLiteral("\"%1\" --tray").arg(QCoreApplication::applicationFilePath());
+        if (existingCmd != desiredExec) {
+            QString ignored;
+            applyOsAutoStart(true, ignored);
+        }
+#endif
+    }
 
     m_worker = new FfiWorker();
     m_worker->bridge = this;
@@ -547,6 +740,26 @@ void BackendBridge::setOsdEnabled(bool enabled)
             Qt::QueuedConnection);
     }
     appendLog(enabled ? QStringLiteral("[OK] osd-overlay on") : QStringLiteral("[OK] osd-overlay off"));
+}
+
+void BackendBridge::setAutoStartEnabled(bool enabled)
+{
+    if (m_autoStartEnabled == enabled) {
+        return;
+    }
+    QString err;
+    if (!applyOsAutoStart(enabled, err)) {
+        appendLog(QStringLiteral("[ERROR] autostart: %1").arg(err));
+        emit toastRequested(err, true);
+        emit autoStartEnabledChanged();
+        return;
+    }
+    m_autoStartEnabled = enabled;
+    emit autoStartEnabledChanged();
+    appendLog(enabled ? QStringLiteral("[OK] autostart on (--tray)") : QStringLiteral("[OK] autostart off"));
+    emit toastRequested(enabled ? QStringLiteral("已开启开机后台自启动")
+                                : QStringLiteral("已关闭开机后台自启动"),
+                        false);
 }
 
 void BackendBridge::emitModeOsd(const QString &kind, const QString &mode, bool quickCool)

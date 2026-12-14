@@ -311,6 +311,7 @@ int main(int argc, char *argv[])
     bool initialLight = false;
     bool testDialog = false;
     bool testSplash = false;
+    bool startInTray = false;
     QString testOsdMode;
     const QStringList args = app.arguments();
     for (int i = 1; i < args.size(); ++i) {
@@ -326,6 +327,8 @@ int main(int argc, char *argv[])
         } else if (args.at(i) == "--dark") {
             hasThemeOverride = true;
             initialLight = false;
+        } else if (args.at(i) == "--tray" || args.at(i) == "--minimized" || args.at(i) == "--background") {
+            startInTray = true;
         } else if (args.at(i) == "--open-mux-dialog") {
             testDialog = true;
         } else if (args.at(i) == "--test-splash") {
@@ -333,6 +336,9 @@ int main(int argc, char *argv[])
         } else if (args.at(i) == "--test-osd" && i + 1 < args.size()) {
             testOsdMode = args.at(++i);
         }
+    }
+    if (!screenshotPath.isEmpty()) {
+        startInTray = false;
     }
 
     QQuickStyle::setStyle("Basic");
@@ -346,20 +352,22 @@ int main(int argc, char *argv[])
         instanceLock = std::make_unique<QLockFile>(QDir::tempPath() + "/" + instanceKey + ".lock");
         instanceLock->setStaleLockTime(0);
         if (!instanceLock->tryLock(50)) {
+            if (!startInTray) {
 #ifdef Q_OS_WINDOWS
-            AllowSetForegroundWindow(ASFW_ANY);
+                AllowSetForegroundWindow(ASFW_ANY);
 #endif
-            for (int attempt = 0; attempt < 5; ++attempt) {
-                QLocalSocket sock;
-                sock.connectToServer(instanceKey, QIODevice::WriteOnly);
-                if (sock.waitForConnected(200)) {
-                    sock.write("SHOW\n");
-                    sock.flush();
-                    sock.waitForBytesWritten(300);
-                    sock.disconnectFromServer();
-                    break;
+                for (int attempt = 0; attempt < 5; ++attempt) {
+                    QLocalSocket sock;
+                    sock.connectToServer(instanceKey, QIODevice::WriteOnly);
+                    if (sock.waitForConnected(200)) {
+                        sock.write("SHOW\n");
+                        sock.flush();
+                        sock.waitForBytesWritten(300);
+                        sock.disconnectFromServer();
+                        break;
+                    }
+                    QThread::msleep(100);
                 }
-                QThread::msleep(100);
             }
             return 0;
         }
@@ -380,6 +388,7 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("HasThemeOverride", hasThemeOverride);
     engine.rootContext()->setContextProperty("InitialLight", initialLight);
     engine.rootContext()->setContextProperty("IsScreenshotMode", !screenshotPath.isEmpty());
+    engine.rootContext()->setContextProperty("StartInTray", startInTray);
     engine.rootContext()->setContextProperty("TestOpenMuxDialog", testDialog);
     engine.rootContext()->setContextProperty("TestSplash", testSplash);
     engine.rootContext()->setContextProperty("TestOsdMode", testOsdMode);
@@ -427,6 +436,9 @@ int main(int argc, char *argv[])
             window->setProperty("trayAvailable", true);
         } else {
             tray.reset();
+            if (startInTray) {
+                window->show();
+            }
         }
     }
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [&tray, &instanceServer]() {

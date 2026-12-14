@@ -322,10 +322,45 @@ static int xptera_read_fan_rpm_locked(struct xptera_wmi_data *data, int channel,
 
 /* ---------------- Higher-level EC logic (verified against EC 01.09 firmware) ---------------- */
 
-/* EC 01.09 (0x8A39) drives full-curve cooling solely via EC[65] (BRAM[102] = 0x2266) */
+/*
+ * Match official Wmi.SetFanFullMode: set EC[65]=1 and pre-seed live PWM duty
+ * registers EC[76]/EC[77] so fans jump immediately to full speed instead of
+ * ramping +1 PWM step/tick from idle.
+ */
 static int xptera_set_quick_cool_locked(struct xptera_wmi_data *data, bool enabled)
 {
-	return xptera_ec_write_locked(data, 65, enabled ? 1 : 0);
+	u8 mode = 1, cpu_pwm = 132, gpu_pwm = 141;
+	int ret;
+
+	if (!enabled)
+		return xptera_ec_write_locked(data, 65, 0);
+
+	if (xptera_index_read_locked(data, 96, &mode) == 0) {
+		switch (mode) {
+		case 0:
+		case 4:
+			cpu_pwm = 110;
+			gpu_pwm = 110;
+			break;
+		case 2:
+		case 3:
+			cpu_pwm = 156;
+			gpu_pwm = 176;
+			break;
+		default:
+			cpu_pwm = 132;
+			gpu_pwm = 141;
+			break;
+		}
+	}
+
+	ret = xptera_ec_write_locked(data, 65, 1);
+	if (ret)
+		return ret;
+	ret = xptera_ec_write_locked(data, 76, cpu_pwm);
+	if (ret)
+		return ret;
+	return xptera_ec_write_locked(data, 77, gpu_pwm);
 }
 
 static u8 xptera_safe_mode_for_power(u8 req, bool ac_online)
@@ -360,6 +395,14 @@ static int xptera_set_mode_locked(struct xptera_wmi_data *data, u8 req_mode)
 	ret = xptera_notify_ec_locked(data);
 	if (ret)
 		return ret;
+
+	/* Match official Page1VM.ModeChange: re-seed Quick Cool PWM duty after mode switch */
+	{
+		u8 qcool = 0;
+
+		if (xptera_index_read_locked(data, 102, &qcool) == 0 && qcool == 1)
+			xptera_set_quick_cool_locked(data, true);
+	}
 
 	/* Clear custom overheat-cutoff (bit 4) & fan sensitivity (bit 5) when leaving Custom mode */
 	if (safe_mode != 3 && xptera_ec_read_locked(data, 112, &flags112) == 0) {

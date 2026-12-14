@@ -503,11 +503,23 @@ impl WindowsBackend {
         Self::ec_write_locked(method, 191, 120)
     }
 
-    /// EC 01.09 (`0x8A39`) drives full-curve cooling directly from `EC[65]` (`BRAM[102]` = `0x2266`),
-    /// setting virtual CPU/GPU temps to 100°C when `1` and 0 when `0`. (`EC[76]`/`EC[77]` are raw PWM
-    /// duty registers overwritten every EC tick and are not written by official `ControlCenter_HW`.)
+    /// Match official `Wmi.SetFanFullMode`: enable `EC[65] = 1` (drives virtual 100°C curve target)
+    /// AND pre-seed live PWM duty registers `EC[76]`/`EC[77]` for the current performance mode so
+    /// fans jump straight to full speed instead of ramping +1 PWM step/tick from idle.
     fn set_quick_cool_locked(method: &AcpiMethod, enabled: bool) -> CoreResult<()> {
-        Self::ec_write_locked(method, 65, u8::from(enabled))
+        if !enabled {
+            return Self::ec_write_locked(method, 65, 0);
+        }
+        let code = Self::index_read_locked(method, 96)?;
+        let mode = PerformanceMode::from_code(code).unwrap_or(PerformanceMode::Balanced);
+        let (cpu_pwm, gpu_pwm) = match mode {
+            PerformanceMode::Quiet | PerformanceMode::QuietBattery => (110, 110),
+            PerformanceMode::Balanced | PerformanceMode::BalancedBattery => (132, 141),
+            PerformanceMode::Performance | PerformanceMode::Custom => (156, 176),
+        };
+        Self::ec_write_locked(method, 65, 1)?;
+        Self::ec_write_locked(method, 76, cpu_pwm)?;
+        Self::ec_write_locked(method, 77, gpu_pwm)
     }
 
     fn prefs_path() -> Option<PathBuf> {
@@ -684,6 +696,11 @@ impl Backend for WindowsBackend {
         // enforced automatically across mode switches by EC task `0x8A39`.)
         Self::index_write_locked(&method, 96, safe_mode.code())?;
         Self::notify_ec_locked(&method)?;
+
+        // Match official `Page1VM.ModeChange`: re-seed PWM targets when switching mode under Quick Cool.
+        if Self::index_read_locked(&method, 102).unwrap_or(0) == 1 {
+            let _ = Self::set_quick_cool_locked(&method, true);
+        }
 
         // Clear custom overheat-cutoff (bit 4) & fan sensitivity (bit 5) when leaving Custom mode.
         if safe_mode != PerformanceMode::Custom {

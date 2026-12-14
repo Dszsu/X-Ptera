@@ -85,6 +85,7 @@ class BackendBridge : public QObject
     Q_PROPERTY(bool fanCurveSpeedsMalformed READ fanCurveSpeedsMalformed NOTIFY settingsChanged)
     Q_PROPERTY(QString fanCurveAnomalyHint READ fanCurveAnomalyHint NOTIFY settingsChanged)
     Q_PROPERTY(bool osdEnabled READ osdEnabled NOTIFY osdEnabledChanged)
+    Q_PROPERTY(bool autoStartEnabled READ autoStartEnabled NOTIFY autoStartEnabledChanged)
 
 public:
     explicit BackendBridge(QObject *parent = nullptr);
@@ -156,6 +157,7 @@ public:
     bool fanCurveSpeedsMalformed() const { return m_fanCurveSpeedsMalformed; }
     QString fanCurveAnomalyHint() const { return m_fanCurveAnomalyHint; }
     bool osdEnabled() const { return m_osdEnabled; }
+    bool autoStartEnabled() const { return m_autoStartEnabled; }
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void refreshTelemetry(bool includeGpuDetail = true);
@@ -180,6 +182,7 @@ public:
     Q_INVOKABLE void restartSystem();
     Q_INVOKABLE void clearLog();
     Q_INVOKABLE void setOsdEnabled(bool enabled);
+    Q_INVOKABLE void setAutoStartEnabled(bool enabled);
 
 signals:
     void telemetryChanged();
@@ -191,6 +194,7 @@ signals:
     void logChanged();
     void diagnosticsChanged();
     void osdEnabledChanged();
+    void autoStartEnabledChanged();
     void toastRequested(const QString &text, bool isError);
     void modeOsdRequested(const QString &kind, const QString &mode, bool quickCool);
 
@@ -224,6 +228,7 @@ private:
     qint64 m_lastOsdMs = 0;
     QString m_lastOsdKey;
     bool m_osdEnabled = true;
+    bool m_autoStartEnabled = false;
     bool m_busy = false;
     bool m_ready = false;
 

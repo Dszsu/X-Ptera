@@ -353,7 +353,7 @@ Controls.ScrollView {
             }
         }
 
-        // === Card 2.8: OSD Overlay Switch ===
+        // === Card 2.8: App Startup & Background Behavior ===
         Card {
             type: "elevated"
             radius: 24
@@ -361,37 +361,62 @@ Controls.ScrollView {
             Layout.fillWidth: true
             Layout.leftMargin: 24
             Layout.rightMargin: 24
-            Layout.preferredHeight: osdRow.implicitHeight + 40
+            Layout.preferredHeight: appBehaviorCol.implicitHeight + 40
 
-            RowLayout {
-                id: osdRow
+            ColumnLayout {
+                id: appBehaviorCol
                 anchors.left: parent.left
                 anchors.right: parent.right
                 spacing: 12
 
                 ColumnLayout {
-                    Layout.fillWidth: true
                     spacing: 2
-                    Text {
-                        Layout.fillWidth: true
-                        text: "状态切换浮窗提示（OSD）"
-                        color: Theme.color.onSurfaceColor
-                        font.pixelSize: 16
-                        font.weight: Font.Bold
+                    Text { text: "应用与后台行为"; color: Theme.color.onSurfaceColor; font.pixelSize: 16; font.weight: Font.Bold }
+                    Text { text: "控制登录自启动驻留托盘及系统快捷键浮窗提示"; color: Theme.color.onSurfaceVariantColor; font.pixelSize: 12 }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    ColumnLayout {
+                        Layout.fillWidth: true; spacing: 1
+                        Text { Layout.fillWidth: true; text: "开机后台自启动"; color: Theme.color.onSurfaceColor; font.pixelSize: 13; font.weight: Font.Medium }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "登录系统时自动在后台静默启动，不弹出主窗口"
+                            color: Theme.color.onSurfaceVariantColor
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        }
                     }
-                    Text {
-                        Layout.fillWidth: true
-                        text: "切换性能模式、一键强冷或数字键盘（NumLock）时弹出极简浮窗；关闭后将停止后台监听与轮询"
-                        color: Theme.color.onSurfaceVariantColor
-                        font.pixelSize: 12
-                        wrapMode: Text.WordWrap
+                    Switch {
+                        autoToggle: false
+                        checked: Backend.autoStartEnabled
+                        onToggled: function(next) { Backend.setAutoStartEnabled(next) }
                     }
                 }
 
-                Switch {
-                    autoToggle: false
-                    checked: Backend.osdEnabled
-                    onToggled: function(next) { Backend.setOsdEnabled(next) }
+                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.color.outlineVariant }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    ColumnLayout {
+                        Layout.fillWidth: true; spacing: 1
+                        Text { Layout.fillWidth: true; text: "状态切换浮窗提示（OSD）"; color: Theme.color.onSurfaceColor; font.pixelSize: 13; font.weight: Font.Medium }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "切换性能模式、一键强冷或数字键盘（NumLock）时弹出极简浮窗；关闭后将停止后台监听与轮询"
+                            color: Theme.color.onSurfaceVariantColor
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                    Switch {
+                        autoToggle: false
+                        checked: Backend.osdEnabled
+                        onToggled: function(next) { Backend.setOsdEnabled(next) }
+                    }
                 }
             }
         }

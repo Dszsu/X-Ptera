@@ -11,7 +11,7 @@ Controls.ApplicationWindow {
     height: 820
     minimumWidth: 1040
     minimumHeight: 700
-    visible: true
+    visible: !StartInTray
     title: "X-Ptera"
     flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinimizeButtonHint | Qt.WindowMaximizeButtonHint
     color: "transparent"
@@ -21,7 +21,7 @@ Controls.ApplicationWindow {
     property int currentPage: InitialPage
     property string pendingMuxCode: ""
     property string pendingMuxLabel: ""
-    property bool splashDismissed: IsScreenshotMode && !TestSplash
+    property bool splashDismissed: (IsScreenshotMode || StartInTray) && !TestSplash
     readonly property bool showSplash: TestSplash || !splashDismissed
 
     readonly property var navItems: [
@@ -175,6 +175,9 @@ Controls.ApplicationWindow {
             if (Backend.ready && !root.splashDismissed && !TestSplash && !splashExitAnim.running) {
                 splashExitAnim.start()
             }
+            if (Backend.ready && !root.visible && !IsScreenshotMode) {
+                backgroundTrimTimer.restart()
+            }
         }
     }
 
@@ -185,13 +188,13 @@ Controls.ApplicationWindow {
         radius: root.isMaximized ? 0 : 18
         color: Theme.color.background
         clip: true
-        opacity: IsScreenshotMode ? 1.0 : 0.0
-        scale: IsScreenshotMode ? 1.0 : 0.975
+        opacity: (IsScreenshotMode || StartInTray) ? 1.0 : 0.0
+        scale: (IsScreenshotMode || StartInTray) ? 1.0 : 0.975
 
         Behavior on color { ColorAnimation { duration: 240; easing.type: Easing.OutCubic } }
 
         Component.onCompleted: {
-            if (!IsScreenshotMode) {
+            if (!IsScreenshotMode && !StartInTray) {
                 enterWinAnim.start()
             }
         }
