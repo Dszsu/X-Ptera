@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QColor>
+#include <QTimer>
 #include <QVariantMap>
 #include <QtQml/qqml.h>
 
@@ -23,6 +24,7 @@ class StyleManager : public QObject
 
 public:
     explicit StyleManager(QObject *parent = nullptr);
+    ~StyleManager() override;
 
     bool isDarkTheme() const;
     void setIsDarkTheme(bool isDark);
@@ -53,11 +55,13 @@ signals:
 
 private:
     void updateScheme();
+    void flushSeedPersistence();
     QVariantMap generateScheme(uint32_t argb, bool isDark);
 
     bool m_isDarkTheme;
     QColor m_seedColor;
     bool m_persistEnabled = true;
+    QTimer m_persistTimer;
     QVariantMap m_currentScheme;
     QVariantMap m_lightScheme;
     QVariantMap m_darkScheme;

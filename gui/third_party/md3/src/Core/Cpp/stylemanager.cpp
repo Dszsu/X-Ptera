@@ -1,4 +1,5 @@
 #include "stylemanager.h"
+#include <QCoreApplication>
 #include <QGuiApplication>
 #include <QSettings>
 #include <QStyleHints>
@@ -26,6 +27,21 @@ StyleManager::StyleManager(QObject *parent)
         m_seedColor = QColor(savedSeed);
     }
     updateScheme();
+
+    m_persistTimer.setSingleShot(true);
+    m_persistTimer.setInterval(250);
+    connect(&m_persistTimer, &QTimer::timeout, this, &StyleManager::flushSeedPersistence);
+    if (auto *app = QCoreApplication::instance()) {
+        connect(app, &QCoreApplication::aboutToQuit, this, &StyleManager::flushSeedPersistence);
+    }
+}
+
+StyleManager::~StyleManager()
+{
+    if (m_persistTimer.isActive()) {
+        m_persistTimer.stop();
+        flushSeedPersistence();
+    }
 }
 
 void StyleManager::setPersistEnabled(bool enabled)
@@ -33,6 +49,9 @@ void StyleManager::setPersistEnabled(bool enabled)
     if (m_persistEnabled == enabled)
         return;
     m_persistEnabled = enabled;
+    if (!m_persistEnabled) {
+        m_persistTimer.stop();
+    }
     emit persistEnabledChanged();
 }
 
@@ -80,11 +99,20 @@ void StyleManager::setSeedColor(const QColor &color)
 
     m_seedColor = color;
     if (m_persistEnabled) {
-        QSettings settings("XPtera", "X-Ptera");
-        settings.setValue("theme/seedColor", m_seedColor.name(QColor::HexRgb));
+        // Debounce Registry/ini writes during continuous HCT slider drags.
+        m_persistTimer.start();
     }
     emit seedColorChanged();
     updateScheme();
+}
+
+void StyleManager::flushSeedPersistence()
+{
+    if (!m_persistEnabled)
+        return;
+    m_persistTimer.stop();
+    QSettings settings("XPtera", "X-Ptera");
+    settings.setValue("theme/seedColor", m_seedColor.name(QColor::HexRgb));
 }
 
 double StyleManager::hctHue() const

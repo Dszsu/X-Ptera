@@ -394,6 +394,11 @@ Item {
             control._draggingHandle = 0
             control.dragFinished()
         }
+
+        onCanceled: {
+            control._draggingHandle = 0
+            control.dragFinished()
+        }
         
         onPositionChanged: (mouse) => {
             var localPos = trackContainer.mapFromItem(mouseArea, mouse.x, mouse.y)

@@ -381,7 +381,7 @@ Controls.ScrollView {
                         Text {
                             Layout.fillWidth: true
                             text: Backend.touchpadAvailable
-                                ? "启用或禁用精确式触摸板（与系统触摸板热键同步）"
+                                ? "启用或禁用精确式触摸板"
                                 : "当前未检测到可用触摸板控制接口"
                             color: Theme.color.onSurfaceVariantColor
                             font.pixelSize: 11
