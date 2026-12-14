@@ -2,12 +2,14 @@
 #define BACKENDBRIDGE_H
 
 #include <QObject>
+#include <QHash>
 #include <QStringList>
 #include <QThread>
 #include <QVariant>
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 
 class FfiWorker;
 
@@ -223,20 +225,49 @@ signals:
 
 private:
     friend class FfiWorker;
+    struct DeviceToggleGuard {
+        std::atomic<uint64_t> latestSeq{0};
+        int inflight = 0;
+        qint64 holdUntilMs = 0;
+        bool hasBaseline = false;
+        bool baselineValue = false;
+
+        bool isSettling(qint64 nowMs) const {
+            return inflight > 0 || nowMs < holdUntilMs;
+        }
+    };
+
+    struct OpKeyState {
+        std::shared_ptr<std::atomic<uint64_t>> latestSeq = std::make_shared<std::atomic<uint64_t>>(0);
+        int inflight = 0;
+        std::function<void()> baselineRollback;
+    };
+
     void setBusyCount(int delta);
     void emitModeOsd(const QString &kind, const QString &mode, bool quickCool);
-    void handleHardwareModeEvent(uint32_t pmode);
-    void handleExternalModeChange(uint8_t modeCode, bool quickCool);
+    void handleHardwareModeEvent(uint32_t pmode, uint64_t eventWriteSeq);
+    void handleExternalModeChange(uint8_t modeCode, bool quickCool, uint64_t polledWriteSeq);
     void handleNumLockEvent(bool enabled);
     void handleSysEvent(uint32_t kind, int32_t value);
-    void writeFanCurveInternal(const QVariantList &curve, bool repairSpeeds, const QString &successToast);
+    void dispatchDeviceToggle(DeviceToggleGuard &guard,
+                              bool &stateMember,
+                              bool *availMember,
+                              bool enabled,
+                              std::function<int(bool)> setFn,
+                              std::function<int()> getFn,
+                              int settleWaitMs,
+                              qint64 holdAfterMs,
+                              const QString &logTag,
+                              const QString &failToast,
+                              std::function<void(bool actual, bool baselineChanged)> onFinalSuccess = nullptr);
+    void writeFanCurveInternal(const QVariantList &curve, bool repairSpeeds);
     void updateOfficialAppRunning(bool running);
     void updateFanCurveAnomalyState(bool logOnDetect);
-    void dispatchOptimisticWrite(const QString &logLabel,
+    void dispatchOptimisticWrite(const QString &opKey,
+                                 const QString &logLabel,
                                  std::function<void()> rollbackFn,
                                  std::function<int(void *, char **)> workerFn,
-                                 bool resyncOnSuccess = false,
-                                 const QString &infoToastOnSuccess = QString());
+                                 bool resyncOnSuccess = false);
     void parseStatus(const QByteArray &output, bool pushHistory = true, bool logAnomaly = true);
     void parseTelemetry(const QByteArray &output);
     void applyCpuTelemetry(const QJsonObject &cpu);
@@ -248,10 +279,15 @@ private:
     FfiWorker *m_worker = nullptr;
     int m_inflightWrites = 0;
     uint64_t m_writeSeq = 0;
+    qint64 m_modeHoldUntilMs = 0;
+    QHash<QString, OpKeyState> m_opKeys;
     std::atomic<bool> m_telemetryPending{false};
     std::atomic<bool> m_silentRefreshPending{false};
     std::atomic<bool> m_deviceTogglesPending{false};
-    int m_deviceToggleWrites = 0;
+    DeviceToggleGuard m_btGuard;
+    DeviceToggleGuard m_tpGuard;
+    DeviceToggleGuard m_camGuard;
+    DeviceToggleGuard m_numGuard;
     qint64 m_lastOsdMs = 0;
     QString m_lastOsdKey;
     bool m_osdEnabled = true;

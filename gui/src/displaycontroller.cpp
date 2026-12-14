@@ -870,7 +870,6 @@ void DisplayController::resetColorEnhance()
     restoreOriginalGamma();
     savePresets();
     emit colorChanged();
-    emit toastRequested(QStringLiteral("已恢复默认显示色彩"), false);
 }
 
 bool DisplayController::canApplyCalibration() const
@@ -1279,9 +1278,6 @@ void DisplayController::applyStandardCalibration()
 
     queryIccProfiles();
     emit iccChanged();
-    emit toastRequested(ok ? QStringLiteral("已切换至标准 sRGB 色彩模式")
-                           : QStringLiteral("已重置默认色彩曲线"),
-                        false);
 }
 
 bool DisplayController::applyCalibrationFromPath(const QString &filePath, const QString &fileName)
@@ -1401,9 +1397,9 @@ bool DisplayController::applyCalibrationFromPath(const QString &filePath, const 
 #endif
 
     queryIccProfiles();
-    emit toastRequested(ok ? QStringLiteral("已应用出厂/校色配置文件：%1").arg(fileName)
-                           : QStringLiteral("应用色彩配置文件失败：%1").arg(fileName),
-                        !ok);
+    if (!ok) {
+        emit toastRequested(QStringLiteral("应用色彩配置文件失败：%1").arg(fileName), true);
+    }
     return ok;
 }
 

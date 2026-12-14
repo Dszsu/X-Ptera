@@ -188,7 +188,9 @@ Controls.ApplicationWindow {
     Connections {
         target: Backend
         function onToastRequested(text, isError) {
-            snackbar.isError = isError
+            if (!isError)
+                return
+            snackbar.isError = true
             snackbar.text = text
             snackbar.open()
         }
@@ -1139,7 +1141,7 @@ Controls.ApplicationWindow {
         }
     }
 
-    // MD3 Snackbar (only shown on error / important notice)
+    // MD3 Snackbar (only shown on error)
     Snackbar {
         id: snackbar
         timeout: 3200
