@@ -18,10 +18,12 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
+#include <QScreen>
 #include <QSessionManager>
 #include <QTimer>
 #include <QUrl>
 #include <cstdint>
+#include <functional>
 #include <memory>
 
 #ifdef Q_OS_WINDOWS
@@ -32,6 +34,7 @@
 #endif
 
 #include "backendbridge.h"
+#include "displaycontroller.h"
 
 class MemoryManager : public QObject
 {
@@ -68,11 +71,18 @@ private:
 };
 
 #ifdef Q_OS_WINDOWS
-// Respond promptly to Windows Installer Restart Manager & OS shutdown messages
-// even when the main window is hidden in the system tray.
+// Native Win32 event filter (zero extra threads, zero polling):
+// - WM_QUERYENDSESSION / WM_ENDSESSION: prompt clean shutdown for MSI Restart Manager
+// - WM_DEVICECHANGE (DBT_DEVNODES_CHANGED): instant camera enable/disable sync
+// - WM_DISPLAYCHANGE: instant display refresh rate & resolution sync
+// - WM_POWERBROADCAST (PBT_APMPOWERSTATUSCHANGE): instant AC/battery & auto-refresh sync
 class WindowsSessionCloseFilter : public QAbstractNativeEventFilter
 {
 public:
+    std::function<void()> onDeviceChange;
+    std::function<void()> onDisplayChange;
+    std::function<void()> onPowerChange;
+
     bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override
     {
         if (eventType == "windows_generic_MSG" || eventType == "windows_dispatcher_MSG") {
@@ -85,6 +95,19 @@ public:
                 QCoreApplication::quit();
                 if (result) *result = 0;
                 return true;
+            }
+            constexpr UINT kWmDeviceChange = 0x0219;
+            constexpr WPARAM kDbtDevnodesChanged = 0x0007;
+            constexpr UINT kWmDisplayChange = 0x007E;
+            constexpr UINT kWmPowerBroadcast = 0x0218;
+            constexpr WPARAM kPbtApmPowerStatusChange = 0x000A;
+
+            if (msg->message == kWmDeviceChange && msg->wParam == kDbtDevnodesChanged) {
+                if (onDeviceChange) onDeviceChange();
+            } else if (msg->message == kWmDisplayChange) {
+                if (onDisplayChange) onDisplayChange();
+            } else if (msg->message == kWmPowerBroadcast && msg->wParam == kPbtApmPowerStatusChange) {
+                if (onPowerChange) onPowerChange();
             }
         }
         return false;
@@ -133,15 +156,35 @@ QString singleInstanceKey()
 
 using TrayCallback = void (*)(int32_t action, void *userData);
 using FnTrayCreate = void *(*)(const uint8_t *rgba, uint32_t w, uint32_t h, TrayCallback cb, void *userData);
+using FnTraySetState = void (*)(void *handle, uint8_t modeCode, bool quickCool, bool acOnline);
 using FnTrayDestroy = void (*)(void *handle);
+
+static uint8_t modeCodeFromName(const QString &mode)
+{
+    if (mode == QLatin1String("Quiet")) return 0;
+    if (mode == QLatin1String("Balanced")) return 1;
+    if (mode == QLatin1String("Performance")) return 2;
+    if (mode == QLatin1String("Custom")) return 3;
+    if (mode == QLatin1String("QuietBattery")) return 4;
+    if (mode == QLatin1String("BalancedBattery")) return 5;
+    return 0xFF;
+}
 
 struct NativeTrayBridge {
     QLibrary lib;
+    FnTraySetState setStateFn = nullptr;
     FnTrayDestroy destroyFn = nullptr;
     void *handle = nullptr;
     QQuickWindow *window = nullptr;
     BackendBridge *backend = nullptr;
     QGuiApplication *app = nullptr;
+
+    void syncState() const
+    {
+        if (handle && setStateFn && backend) {
+            setStateFn(handle, modeCodeFromName(backend->mode()), backend->quickCool(), backend->acOnline());
+        }
+    }
 
     static void onTrayAction(int32_t action, void *userData)
     {
@@ -168,18 +211,23 @@ struct NativeTrayBridge {
                     break;
                 case 2:
                     if (self->backend) self->backend->setPerformanceMode(QStringLiteral("quiet"));
+                    self->syncState();
                     break;
                 case 3:
                     if (self->backend) self->backend->setPerformanceMode(QStringLiteral("balanced"));
+                    self->syncState();
                     break;
                 case 4:
                     if (self->backend) self->backend->setPerformanceMode(QStringLiteral("performance"));
+                    self->syncState();
                     break;
                 case 5:
                     if (self->backend) self->backend->setPerformanceMode(QStringLiteral("custom"));
+                    self->syncState();
                     break;
                 case 6:
                     if (self->backend) self->backend->setQuickCool(!self->backend->quickCool());
+                    self->syncState();
                     break;
                 case 7:
                     QCoreApplication::quit();
@@ -223,6 +271,7 @@ struct NativeTrayBridge {
         }
 
         auto createFn = reinterpret_cast<FnTrayCreate>(lib.resolve("xptera_tray_create"));
+        setStateFn = reinterpret_cast<FnTraySetState>(lib.resolve("xptera_tray_set_state"));
         destroyFn = reinterpret_cast<FnTrayDestroy>(lib.resolve("xptera_tray_destroy"));
         if (!createFn || !destroyFn) {
             return false;
@@ -234,6 +283,9 @@ struct NativeTrayBridge {
         }
         handle = createFn(img.constBits(), static_cast<uint32_t>(img.width()),
                           static_cast<uint32_t>(img.height()), &NativeTrayBridge::onTrayAction, this);
+        if (handle) {
+            syncState();
+        }
         return handle != nullptr;
     }
 
@@ -272,9 +324,40 @@ static QIcon createAppIcon()
     return icon;
 }
 
+#include <cstring>
+#include <string>
+
 int main(int argc, char *argv[])
 {
 #ifdef Q_OS_WINDOWS
+    // Fast headless elevated helper mode for device-level camera enable/disable
+    // (invoked on-demand via ShellExecuteExW("runas") without starting Qt GUI or single-instance IPC).
+    if (argc >= 3 && std::strcmp(argv[1], "--set-camera") == 0) {
+        const bool enable = (std::strcmp(argv[2], "on") == 0 || std::strcmp(argv[2], "1") == 0);
+        wchar_t exePath[1024]{};
+        const DWORD len = GetModuleFileNameW(nullptr, exePath, 1024);
+        std::wstring dllPath = L"xptera_ffi.dll";
+        if (len > 0 && len < 1024) {
+            std::wstring full(exePath, len);
+            const size_t slash = full.find_last_of(L"\\/");
+            if (slash != std::wstring::npos) {
+                dllPath = full.substr(0, slash + 1) + L"xptera_ffi.dll";
+            }
+        }
+        HMODULE mod = LoadLibraryW(dllPath.c_str());
+        if (!mod) {
+            mod = LoadLibraryW(L"xptera_ffi.dll");
+        }
+        if (!mod) {
+            return 2;
+        }
+        using FnSetCameraDirect = int32_t (*)(bool);
+        auto fn = reinterpret_cast<FnSetCameraDirect>(GetProcAddress(mod, "xptera_set_camera_direct"));
+        const int32_t rc = fn ? fn(enable) : -1;
+        FreeLibrary(mod);
+        return rc == 0 ? 0 : 1;
+    }
+
     // Default to Qt Quick Software renderer on Windows unless explicitly overridden.
     // Avoids loading nvgpucomp64.dll/nvwgf2umx.dll (~73 MB Private RAM, 12 GPU threads, VRAM)
     // and ensures the control center never wakes a sleeping dGPU in Hybrid mode.
@@ -378,10 +461,17 @@ int main(int argc, char *argv[])
     }
 
     BackendBridge backend;
+    DisplayController display(screenshotPath.isEmpty());
+    QObject::connect(&backend, &BackendBridge::powerStateChanged, &display, [&backend, &display]() {
+        display.handlePowerStateChanged(backend.acOnline());
+    });
+    QObject::connect(&display, &DisplayController::toastRequested, &backend, &BackendBridge::toastRequested);
+
     QQmlApplicationEngine engine;
     MemoryManager memoryManager(&engine);
     engine.addImportPath("qrc:/qt/qml");
     engine.rootContext()->setContextProperty("Backend", &backend);
+    engine.rootContext()->setContextProperty("Display", &display);
     engine.rootContext()->setContextProperty("AppMemory", &memoryManager);
     engine.rootContext()->setContextProperty("InitialPage", initialPage);
     engine.rootContext()->setContextProperty("InitialSeed", initialSeed);
@@ -434,6 +524,12 @@ int main(int argc, char *argv[])
         if (tray->init(appIcon, window, &backend, &app)) {
             app.setQuitOnLastWindowClosed(false);
             window->setProperty("trayAvailable", true);
+            auto syncTray = [&tray]() {
+                if (tray) tray->syncState();
+            };
+            QObject::connect(&backend, &BackendBridge::modeStateChanged, window, syncTray);
+            QObject::connect(&backend, &BackendBridge::powerStateChanged, window, syncTray);
+            QObject::connect(&backend, &BackendBridge::settingsChanged, window, syncTray);
         } else {
             tray.reset();
             if (startInTray) {
@@ -448,8 +544,53 @@ int main(int argc, char *argv[])
         tray.reset();
     });
 
+    QObject::connect(&backend, &BackendBridge::iccExternalChanged, &display,
+                     &DisplayController::refreshDisplayInfo);
+
+    // Cross-platform Qt QScreen::refreshRateChanged listener (Windows + Linux X11/Wayland)
+    auto bindScreenSignals = [&display](QScreen *scr) {
+        if (!scr) return;
+        QObject::connect(scr, &QScreen::refreshRateChanged, &display,
+                         [&display](qreal) { display.refreshDisplayInfo(); },
+                         Qt::UniqueConnection);
+    };
+    bindScreenSignals(app.primaryScreen());
+    QObject::connect(&app, &QGuiApplication::primaryScreenChanged, &display, bindScreenSignals);
+
+#ifdef Q_OS_WINDOWS
+    QTimer deviceChangeDebounce(&app);
+    deviceChangeDebounce.setSingleShot(true);
+    deviceChangeDebounce.setInterval(250);
+    QObject::connect(&deviceChangeDebounce, &QTimer::timeout, &backend, &BackendBridge::refreshCameraToggle);
+
+    QTimer displayChangeDebounce(&app);
+    displayChangeDebounce.setSingleShot(true);
+    displayChangeDebounce.setInterval(150);
+    QObject::connect(&displayChangeDebounce, &QTimer::timeout, &display, &DisplayController::refreshDisplayInfo);
+
+    QTimer powerChangeDebounce(&app);
+    powerChangeDebounce.setSingleShot(true);
+    powerChangeDebounce.setInterval(150);
+    QObject::connect(&powerChangeDebounce, &QTimer::timeout, &backend, [&backend]() {
+        if (backend.ready()) {
+            backend.refreshTelemetry(false);
+        }
+    });
+
+    sessionCloseFilter.onDeviceChange = [&deviceChangeDebounce]() {
+        deviceChangeDebounce.start();
+    };
+    sessionCloseFilter.onDisplayChange = [&displayChangeDebounce]() {
+        displayChangeDebounce.start();
+    };
+    sessionCloseFilter.onPowerChange = [&powerChangeDebounce]() {
+        powerChangeDebounce.start();
+    };
+#endif
+
     if (!testSplash && testOsdMode.isEmpty()) {
         backend.refresh();
+        backend.refreshDeviceToggles();
     }
 
     if (!screenshotPath.isEmpty() && window) {

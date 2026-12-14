@@ -13,6 +13,8 @@ Controls.ScrollView {
     property bool showLogs: false
     property bool showColorStudio: false
 
+    Component.onCompleted: Backend.refreshDeviceToggles()
+
     ColumnLayout {
         width: page.availableWidth
         spacing: 18
@@ -299,7 +301,7 @@ Controls.ScrollView {
             }
         }
 
-        // === Card 2.5: Keyboard Hardware Locks (moved from Lighting page, matching official Page 3) ===
+        // === Card 2.5: Keyboard & Hardware Device Toggles (matching official Page 3) ===
         Card {
             type: "elevated"
             radius: 24
@@ -317,8 +319,8 @@ Controls.ScrollView {
 
                 ColumnLayout {
                     spacing: 2
-                    Text { text: "键盘功能键控制"; color: Theme.color.onSurfaceColor; font.pixelSize: 16; font.weight: Font.Bold }
-                    Text { text: "通过硬件 MCU 控制按键锁定状态，避免游戏或办公时误触"; color: Theme.color.onSurfaceVariantColor; font.pixelSize: 12 }
+                    Text { text: "键盘与外设快捷开关"; color: Theme.color.onSurfaceColor; font.pixelSize: 16; font.weight: Font.Bold }
+                    Text { text: "通过硬件 MCU 与系统原生接口一键控制键盘锁、触摸板、蓝牙、摄像头及数字键盘"; color: Theme.color.onSurfaceVariantColor; font.pixelSize: 12 }
                 }
 
                 RowLayout {
@@ -348,6 +350,94 @@ Controls.ScrollView {
                         autoToggle: false
                         checked: Backend.fnKeyLocked
                         onToggled: function(next) { Backend.setFnKeyLock(next) }
+                    }
+                }
+
+                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.color.outlineVariant }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        Layout.fillWidth: true; spacing: 1
+                        Text { Layout.fillWidth: true; text: "数字键盘锁定（NumLock）"; color: Theme.color.onSurfaceColor; font.pixelSize: 13; font.weight: Font.Medium }
+                        Text { Layout.fillWidth: true; text: "快速切换右侧数字小键盘输入状态"; color: Theme.color.onSurfaceVariantColor; font.pixelSize: 11 }
+                    }
+                    Switch {
+                        autoToggle: false
+                        checked: Backend.numLockEnabled
+                        onToggled: function(next) { Backend.setNumLockEnabled(next) }
+                    }
+                }
+
+                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.color.outlineVariant }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        Layout.fillWidth: true; spacing: 1
+                        Text { Layout.fillWidth: true; text: "触摸板开关"; color: Theme.color.onSurfaceColor; font.pixelSize: 13; font.weight: Font.Medium }
+                        Text {
+                            Layout.fillWidth: true
+                            text: Backend.touchpadAvailable
+                                ? "启用或禁用精确式触摸板（与系统触摸板热键同步）"
+                                : "当前未检测到可用触摸板控制接口"
+                            color: Theme.color.onSurfaceVariantColor
+                            font.pixelSize: 11
+                        }
+                    }
+                    Switch {
+                        autoToggle: false
+                        enabled: Backend.touchpadAvailable
+                        checked: Backend.touchpadEnabled
+                        onToggled: function(next) { Backend.setTouchpadEnabled(next) }
+                    }
+                }
+
+                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.color.outlineVariant }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        Layout.fillWidth: true; spacing: 1
+                        Text { Layout.fillWidth: true; text: "蓝牙开关"; color: Theme.color.onSurfaceColor; font.pixelSize: 13; font.weight: Font.Medium }
+                        Text {
+                            Layout.fillWidth: true
+                            text: Backend.bluetoothAvailable
+                                ? "通过系统原生无线电接口开关本机蓝牙模块"
+                                : "当前未检测到蓝牙适配器"
+                            color: Theme.color.onSurfaceVariantColor
+                            font.pixelSize: 11
+                        }
+                    }
+                    Switch {
+                        autoToggle: false
+                        enabled: Backend.bluetoothAvailable
+                        checked: Backend.bluetoothEnabled
+                        onToggled: function(next) { Backend.setBluetoothEnabled(next) }
+                    }
+                }
+
+                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.color.outlineVariant }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        Layout.fillWidth: true; spacing: 1
+                        Text { Layout.fillWidth: true; text: "网络摄像头"; color: Theme.color.onSurfaceColor; font.pixelSize: 13; font.weight: Font.Medium }
+                        Text {
+                            Layout.fillWidth: true
+                            text: Backend.cameraAvailable
+                                ? "在设备管理器级别启用或禁用摄像头硬件（不影响红外人脸识别，切换时请求管理员授权）"
+                                : "当前未检测到可用摄像头设备"
+                            color: Theme.color.onSurfaceVariantColor
+                            font.pixelSize: 11
+                        }
+                    }
+                    Switch {
+                        autoToggle: false
+                        enabled: Backend.cameraAvailable
+                        checked: Backend.cameraEnabled
+                        onToggled: function(next) { Backend.setCameraEnabled(next) }
                     }
                 }
             }

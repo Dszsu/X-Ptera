@@ -28,6 +28,7 @@ Controls.ApplicationWindow {
         { label: "主页总览", icon: "home" },
         { label: "性能调校", icon: "tune" },
         { label: "键盘灯效", icon: "lightbulb" },
+        { label: "显示色彩", icon: "monitor" },
         { label: "设备系统", icon: "settings" }
     ]
 
@@ -79,22 +80,36 @@ Controls.ApplicationWindow {
     }
 
     property double lastWakePollMs: 0
+    property double lastSilentSyncMs: 0
 
-    function triggerWakeTelemetry(includeGpu) {
-        if (!Backend.ready) return
+    // Event-driven architecture:
+    // - Bluetooth (WinRT Radio::StateChanged / Linux rfkill), TouchPad (RegNotifyChangeKeyValue),
+    //   Camera (WM_DEVICECHANGE), Display refresh rate (WM_DISPLAYCHANGE + QScreen::refreshRateChanged),
+    //   ICC profile (RegNotifyChangeKeyValue), and AC/DC power (WM_POWERBROADCAST) are ALL driven
+    //   by native OS events with zero polling!
+    // - One-shot sync on window activation / page entry refreshes hardware EC/MCU registers that have
+    //   no OS event (RGB backlight, Win/Fn lock, USB charge, etc.) and NumLock when OSD watcher is off.
+    function syncOnFocusOrPage() {
+        if (!Backend.ready || IsScreenshotMode) return
         var now = Date.now()
-        if (now - root.lastWakePollMs < 1500) return
-        root.lastWakePollMs = now
-        Backend.refreshTelemetry(includeGpu)
+        if (now - root.lastWakePollMs >= 800) {
+            root.lastWakePollMs = now
+            Backend.refreshTelemetry(root.currentPage === 0)
+        }
+        if (root.currentPage === 4 && !Backend.osdEnabled) {
+            Backend.refreshDeviceToggles()
+        }
+        if (root.currentPage !== 3 && now - root.lastSilentSyncMs >= 1500) {
+            root.lastSilentSyncMs = now
+            Backend.refreshSilent()
+        }
     }
 
-    // Adaptive in-process zero-JSON telemetry poll:
-    // - Pauses completely when hidden/minimized (0% background CPU)
-    // - Skips NVML queries on secondary pages (Pages 1-3 don't display GPU clocks/wattage)
-    // - Relaxes interval to 5s when window is unfocused
+    // Continuous analog sensor timer (CPU/GPU temperature, fan RPM, wattage):
+    // Only continuous telemetry uses a timer; pauses completely when hidden/minimized (0% background CPU).
     Timer {
         interval: !root.active ? 5000 : (root.currentPage === 0 ? 2000 : 4000)
-        running: Backend.ready && root.visible && root.visibility !== Window.Minimized
+        running: Backend.ready && root.visible && root.visibility !== Window.Minimized && !IsScreenshotMode
         repeat: true
         onTriggered: {
             root.lastWakePollMs = Date.now()
@@ -129,7 +144,7 @@ Controls.ApplicationWindow {
         if (visible) {
             backgroundTrimTimer.stop()
             if (pageHost) pageHost.ensureCurrentPageLoaded()
-            triggerWakeTelemetry(root.currentPage === 0)
+            syncOnFocusOrPage()
         } else {
             backgroundTrimTimer.restart()
         }
@@ -138,14 +153,19 @@ Controls.ApplicationWindow {
         if (visible && visibility !== Window.Minimized) {
             backgroundTrimTimer.stop()
             if (pageHost) pageHost.ensureCurrentPageLoaded()
-            triggerWakeTelemetry(root.currentPage === 0)
+            syncOnFocusOrPage()
         } else if (visibility === Window.Minimized) {
             backgroundTrimTimer.restart()
         }
     }
+    onActiveChanged: {
+        if (active && visible && visibility !== Window.Minimized) {
+            syncOnFocusOrPage()
+        }
+    }
     onCurrentPageChanged: {
-        if (currentPage === 0 && root.visible) {
-            triggerWakeTelemetry(true)
+        if (root.visible && root.visibility !== Window.Minimized) {
+            syncOnFocusOrPage()
         }
     }
 
@@ -637,13 +657,15 @@ Controls.ApplicationWindow {
                     // keeping rapid back-and-forth switching instant while preventing permanent RAM bloat)
                     property bool tuningLoaded: root.currentPage === 1
                     property bool lightingLoaded: root.currentPage === 2
-                    property bool systemLoaded: root.currentPage === 3
+                    property bool displayLoaded: root.currentPage === 3
+                    property bool systemLoaded: root.currentPage === 4
                     property int pageSwitchCount: 0
 
                     function ensureCurrentPageLoaded() {
                         if (root.currentPage === 1 && !tuningLoaded) tuningLoaded = true
                         else if (root.currentPage === 2 && !lightingLoaded) lightingLoaded = true
-                        else if (root.currentPage === 3 && !systemLoaded) systemLoaded = true
+                        else if (root.currentPage === 3 && !displayLoaded) displayLoaded = true
+                        else if (root.currentPage === 4 && !systemLoaded) systemLoaded = true
                     }
 
                     function evictInactivePages(fromBackground) {
@@ -659,7 +681,11 @@ Controls.ApplicationWindow {
                             lightingLoaded = false
                             evicted = true
                         }
-                        if (systemLoaded && (fromBackground || root.currentPage !== 3)) {
+                        if (displayLoaded && (fromBackground || root.currentPage !== 3)) {
+                            displayLoaded = false
+                            evicted = true
+                        }
+                        if (systemLoaded && (fromBackground || root.currentPage !== 4)) {
                             systemLoaded = false
                             evicted = true
                         }
@@ -703,10 +729,14 @@ Controls.ApplicationWindow {
                         onCurrentIndexChanged: {
                             if (currentIndex === 1) pageHost.tuningLoaded = true
                             else if (currentIndex === 2) pageHost.lightingLoaded = true
-                            else if (currentIndex === 3) pageHost.systemLoaded = true
+                            else if (currentIndex === 3) pageHost.displayLoaded = true
+                            else if (currentIndex === 4) {
+                                pageHost.systemLoaded = true
+                                Backend.refreshDeviceToggles()
+                            }
 
                             // Schedule delayed eviction of any now-inactive secondary pages
-                            if (pageHost.tuningLoaded || pageHost.lightingLoaded || pageHost.systemLoaded) {
+                            if (pageHost.tuningLoaded || pageHost.lightingLoaded || pageHost.displayLoaded || pageHost.systemLoaded) {
                                 pageEvictTimer.restart()
                             }
                             pageHost.pageSwitchCount += 1
@@ -733,6 +763,12 @@ Controls.ApplicationWindow {
                             id: lightingLoader
                             active: pageHost.lightingLoaded
                             sourceComponent: Component { LightingPage {} }
+                        }
+
+                        Loader {
+                            id: displayLoader
+                            active: pageHost.displayLoaded
+                            sourceComponent: Component { DisplayPage {} }
                         }
 
                         Loader {

@@ -27,16 +27,49 @@ impl SendUserData {
     }
 }
 
+fn mode_family_index(mode_code: u8) -> Option<usize> {
+    match mode_code {
+        0 | 4 => Some(0), // Quiet / QuietBattery
+        1 | 5 => Some(1), // Balanced / BalancedBattery
+        2 => Some(2),     // Performance
+        3 => Some(3),     // Custom
+        _ => None,
+    }
+}
+
+fn format_tooltip(mode_code: u8, quick_cool: bool) -> String {
+    let mode_label = match mode_code {
+        0 => Some("静音模式"),
+        1 => Some("均衡模式"),
+        2 => Some("狂暴模式"),
+        3 => Some("自定义模式"),
+        4 => Some("离电静音"),
+        5 => Some("离电均衡"),
+        _ => None,
+    };
+    match (mode_label, quick_cool) {
+        (Some(m), true) => format!("X-Ptera · {m} · 一键强冷"),
+        (Some(m), false) => format!("X-Ptera · {m}"),
+        (None, true) => "X-Ptera · 一键强冷".into(),
+        (None, false) => "X-Ptera".into(),
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
-    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
     pub struct XPteraTrayHandle {
-        _tray: TrayIcon,
+        tray: TrayIcon,
+        quiet_item: CheckMenuItem,
+        bal_item: CheckMenuItem,
+        perf_item: CheckMenuItem,
+        cust_item: CheckMenuItem,
+        cool_item: CheckMenuItem,
         alive: Arc<AtomicBool>,
     }
 
@@ -73,11 +106,11 @@ mod imp {
         };
 
         let show_item = MenuItem::with_id("show", "显示主界面", true, None);
-        let quiet_item = MenuItem::with_id("quiet", "静音模式", true, None);
-        let bal_item = MenuItem::with_id("balanced", "均衡模式", true, None);
-        let perf_item = MenuItem::with_id("performance", "狂暴模式", true, None);
-        let cust_item = MenuItem::with_id("custom", "自定义模式", true, None);
-        let cool_item = MenuItem::with_id("quick_cool", "切换一键强冷", true, None);
+        let quiet_item = CheckMenuItem::with_id("quiet", "静音模式", true, false, None);
+        let bal_item = CheckMenuItem::with_id("balanced", "均衡模式", true, false, None);
+        let perf_item = CheckMenuItem::with_id("performance", "狂暴模式", true, false, None);
+        let cust_item = CheckMenuItem::with_id("custom", "自定义模式", true, false, None);
+        let cool_item = CheckMenuItem::with_id("quick_cool", "一键强冷", true, false, None);
         let quit_item = MenuItem::with_id("quit", "退出控制中心", true, None);
 
         let menu = Menu::new();
@@ -149,7 +182,36 @@ mod imp {
             return std::ptr::null_mut();
         };
 
-        Box::into_raw(Box::new(XPteraTrayHandle { _tray: tray, alive }))
+        Box::into_raw(Box::new(XPteraTrayHandle {
+            tray,
+            quiet_item,
+            bal_item,
+            perf_item,
+            cust_item,
+            cool_item,
+            alive,
+        }))
+    }
+
+    pub unsafe fn set_tray_state(
+        handle: *mut XPteraTrayHandle,
+        mode_code: u8,
+        quick_cool: bool,
+        ac_online: bool,
+    ) {
+        let Some(h) = handle.as_ref() else {
+            return;
+        };
+        let fam = mode_family_index(mode_code);
+        h.quiet_item.set_checked(fam == Some(0));
+        h.bal_item.set_checked(fam == Some(1));
+        h.perf_item.set_checked(fam == Some(2));
+        h.cust_item.set_checked(fam == Some(3));
+        h.perf_item.set_enabled(ac_online);
+        h.cust_item.set_enabled(ac_online);
+        h.cool_item.set_checked(quick_cool);
+        let tip = format_tooltip(mode_code, quick_cool);
+        let _ = h.tray.set_tooltip(Some(&tip));
     }
 
     pub unsafe fn destroy_tray(handle: *mut XPteraTrayHandle) {
@@ -163,13 +225,16 @@ mod imp {
 mod imp {
     use super::*;
     use ksni::blocking::TrayMethods;
-    use ksni::menu::StandardItem;
+    use ksni::menu::{CheckmarkItem, RadioGroup, RadioItem, StandardItem};
     use ksni::{Icon as KsniIcon, MenuItem, ToolTip, Tray};
 
     struct LinuxTray {
         icon: KsniIcon,
         cb: TrayCallback,
         ud: SendUserData,
+        mode_code: u8,
+        quick_cool: bool,
+        ac_online: bool,
     }
 
     impl Tray for LinuxTray {
@@ -183,7 +248,7 @@ mod imp {
 
         fn tool_tip(&self) -> ToolTip {
             ToolTip {
-                title: "X-Ptera".into(),
+                title: format_tooltip(self.mode_code, self.quick_cool),
                 ..Default::default()
             }
         }
@@ -197,6 +262,7 @@ mod imp {
         }
 
         fn menu(&self) -> Vec<MenuItem<Self>> {
+            let selected = mode_family_index(self.mode_code).unwrap_or(1);
             vec![
                 StandardItem {
                     label: "显示主界面".into(),
@@ -205,34 +271,47 @@ mod imp {
                 }
                 .into(),
                 MenuItem::Separator,
-                StandardItem {
-                    label: "静音模式".into(),
-                    activate: Box::new(|this: &mut Self| (this.cb)(TRAY_ACTION_QUIET, this.ud.as_ptr())),
-                    ..Default::default()
-                }
-                .into(),
-                StandardItem {
-                    label: "均衡模式".into(),
-                    activate: Box::new(|this: &mut Self| (this.cb)(TRAY_ACTION_BALANCED, this.ud.as_ptr())),
-                    ..Default::default()
-                }
-                .into(),
-                StandardItem {
-                    label: "狂暴模式".into(),
-                    activate: Box::new(|this: &mut Self| (this.cb)(TRAY_ACTION_PERFORMANCE, this.ud.as_ptr())),
-                    ..Default::default()
-                }
-                .into(),
-                StandardItem {
-                    label: "自定义模式".into(),
-                    activate: Box::new(|this: &mut Self| (this.cb)(TRAY_ACTION_CUSTOM, this.ud.as_ptr())),
-                    ..Default::default()
+                RadioGroup {
+                    selected,
+                    select: Box::new(|this: &mut Self, idx: usize| {
+                        let action = match idx {
+                            0 => TRAY_ACTION_QUIET,
+                            1 => TRAY_ACTION_BALANCED,
+                            2 => TRAY_ACTION_PERFORMANCE,
+                            3 => TRAY_ACTION_CUSTOM,
+                            _ => return,
+                        };
+                        (this.cb)(action, this.ud.as_ptr());
+                    }),
+                    options: vec![
+                        RadioItem {
+                            label: "静音模式".into(),
+                            ..Default::default()
+                        },
+                        RadioItem {
+                            label: "均衡模式".into(),
+                            ..Default::default()
+                        },
+                        RadioItem {
+                            label: "狂暴模式".into(),
+                            enabled: self.ac_online,
+                            ..Default::default()
+                        },
+                        RadioItem {
+                            label: "自定义模式".into(),
+                            enabled: self.ac_online,
+                            ..Default::default()
+                        },
+                    ],
                 }
                 .into(),
                 MenuItem::Separator,
-                StandardItem {
-                    label: "切换一键强冷".into(),
-                    activate: Box::new(|this: &mut Self| (this.cb)(TRAY_ACTION_QUICK_COOL, this.ud.as_ptr())),
+                CheckmarkItem {
+                    label: "一键强冷".into(),
+                    checked: self.quick_cool,
+                    activate: Box::new(|this: &mut Self| {
+                        (this.cb)(TRAY_ACTION_QUICK_COOL, this.ud.as_ptr())
+                    }),
                     ..Default::default()
                 }
                 .into(),
@@ -293,11 +372,30 @@ mod imp {
             },
             cb,
             ud: SendUserData::new(user_data),
+            mode_code: 0xFF,
+            quick_cool: false,
+            ac_online: true,
         };
         match tray.spawn() {
             Ok(handle) => Box::into_raw(Box::new(XPteraTrayHandle { handle })),
             Err(_) => std::ptr::null_mut(),
         }
+    }
+
+    pub unsafe fn set_tray_state(
+        handle: *mut XPteraTrayHandle,
+        mode_code: u8,
+        quick_cool: bool,
+        ac_online: bool,
+    ) {
+        let Some(h) = handle.as_ref() else {
+            return;
+        };
+        h.handle.update(|tray| {
+            tray.mode_code = mode_code;
+            tray.quick_cool = quick_cool;
+            tray.ac_online = ac_online;
+        });
     }
 
     pub unsafe fn destroy_tray(handle: *mut XPteraTrayHandle) {
@@ -320,7 +418,8 @@ mod imp {
     ) -> *mut XPteraTrayHandle {
         std::ptr::null_mut()
     }
+    pub unsafe fn set_tray_state(_: *mut XPteraTrayHandle, _: u8, _: bool, _: bool) {}
     pub unsafe fn destroy_tray(_: *mut XPteraTrayHandle) {}
 }
 
-pub use imp::{create_tray, destroy_tray, XPteraTrayHandle};
+pub use imp::{create_tray, destroy_tray, set_tray_state, XPteraTrayHandle};

@@ -108,12 +108,18 @@ using FnModeWatcherStop = void (*)(void *);
 using FnNumLockCb = void (*)(bool, void *);
 using FnNumLockWatcherStart = void *(*)(FnNumLockCb, void *);
 using FnNumLockWatcherStop = void (*)(void *);
+using FnSysEventCb = void (*)(uint32_t, int32_t, void *);
+using FnSysWatchStart = void *(*)(FnSysEventCb, void *);
+using FnSysWatchStop = void (*)(void *);
+using FnGetToggle = int32_t (*)();
+using FnSetToggle = int32_t (*)(bool);
 
 struct FfiApi {
     QLibrary lib;
     void *handle = nullptr;
     void *mode_watcher = nullptr;
     void *numlock_watcher = nullptr;
+    void *sys_watcher = nullptr;
 
     FnFreeString free_string = nullptr;
     FnOpen open = nullptr;
@@ -141,6 +147,16 @@ struct FfiApi {
     FnModeWatcherStop mode_watcher_stop = nullptr;
     FnNumLockWatcherStart numlock_watcher_start = nullptr;
     FnNumLockWatcherStop numlock_watcher_stop = nullptr;
+    FnSysWatchStart sys_watch_start = nullptr;
+    FnSysWatchStop sys_watch_stop = nullptr;
+    FnGetToggle get_bluetooth = nullptr;
+    FnSetToggle set_bluetooth = nullptr;
+    FnGetToggle get_touchpad = nullptr;
+    FnSetToggle set_touchpad = nullptr;
+    FnGetToggle get_camera = nullptr;
+    FnSetToggle set_camera = nullptr;
+    FnGetToggle get_numlock = nullptr;
+    FnSetToggle set_numlock = nullptr;
 
     QString takeString(char *ptr) const {
         if (!ptr) return {};
@@ -214,6 +230,16 @@ struct FfiApi {
             mode_watcher_stop = reinterpret_cast<FnModeWatcherStop>(lib.resolve("xptera_mode_watcher_stop"));
             numlock_watcher_start = reinterpret_cast<FnNumLockWatcherStart>(lib.resolve("xptera_numlock_watcher_start"));
             numlock_watcher_stop = reinterpret_cast<FnNumLockWatcherStop>(lib.resolve("xptera_numlock_watcher_stop"));
+            sys_watch_start = reinterpret_cast<FnSysWatchStart>(lib.resolve("xptera_sys_watch_start"));
+            sys_watch_stop = reinterpret_cast<FnSysWatchStop>(lib.resolve("xptera_sys_watch_stop"));
+            get_bluetooth = reinterpret_cast<FnGetToggle>(lib.resolve("xptera_get_bluetooth"));
+            set_bluetooth = reinterpret_cast<FnSetToggle>(lib.resolve("xptera_set_bluetooth"));
+            get_touchpad = reinterpret_cast<FnGetToggle>(lib.resolve("xptera_get_touchpad"));
+            set_touchpad = reinterpret_cast<FnSetToggle>(lib.resolve("xptera_set_touchpad"));
+            get_camera = reinterpret_cast<FnGetToggle>(lib.resolve("xptera_get_camera"));
+            set_camera = reinterpret_cast<FnSetToggle>(lib.resolve("xptera_set_camera"));
+            get_numlock = reinterpret_cast<FnGetToggle>(lib.resolve("xptera_get_numlock"));
+            set_numlock = reinterpret_cast<FnSetToggle>(lib.resolve("xptera_set_numlock"));
 
             if (!open || !close || !free_string || !status_json || !telemetry_json) {
                 errOut = "xptera_ffi 导出符号不完整";
@@ -245,7 +271,15 @@ struct FfiApi {
         }
     }
 
+    void stopSysWatcher() {
+        if (sys_watcher && sys_watch_stop) {
+            sys_watch_stop(sys_watcher);
+            sys_watcher = nullptr;
+        }
+    }
+
     ~FfiApi() {
+        stopSysWatcher();
         stopNumLockWatcher();
         stopModeWatcher();
         if (handle && close) {
@@ -598,6 +632,23 @@ public:
             Qt::QueuedConnection);
     }
 
+    static void onSysEvent(uint32_t kind, int32_t value, void *userData) {
+        auto *self = static_cast<FfiWorker *>(userData);
+        if (!self || !self->bridge) {
+            return;
+        }
+        QMetaObject::invokeMethod(
+            self->bridge,
+            [b = self->bridge, kind, value]() { b->handleSysEvent(kind, value); },
+            Qt::QueuedConnection);
+    }
+
+    void ensureSysWatcherStarted() {
+        if (bridge && !api.sys_watcher && api.sys_watch_start) {
+            api.sys_watcher = api.sys_watch_start(&FfiWorker::onSysEvent, this);
+        }
+    }
+
     void syncOsdWatchers() {
         if (!bridge || !osdEnabled.load()) {
             if (modePollTimer) {
@@ -660,6 +711,7 @@ public:
         if (modePollTimer) {
             modePollTimer->stop();
         }
+        api.stopSysWatcher();
         api.stopNumLockWatcher();
         api.stopModeWatcher();
     }
@@ -762,6 +814,252 @@ void BackendBridge::setAutoStartEnabled(bool enabled)
                         false);
 }
 
+void BackendBridge::handleSysEvent(uint32_t kind, int32_t value)
+{
+    if (kind == 4) {
+        emit iccExternalChanged();
+        return;
+    }
+    if (m_deviceToggleWrites > 0) {
+        return;
+    }
+    bool changed = false;
+    if (kind == 1) { // Bluetooth Radio::StateChanged / Linux rfkill
+        const bool nextEn = (value == 1);
+        if (!m_bluetoothAvailable || m_bluetoothEnabled != nextEn) {
+            m_bluetoothAvailable = true;
+            m_bluetoothEnabled = nextEn;
+            changed = true;
+        }
+    } else if (kind == 2) { // PrecisionTouchPad registry notification
+        const bool nextAvail = (value >= 0);
+        const bool nextEn = nextAvail ? (value == 1) : m_touchpadEnabled;
+        if (m_touchpadAvailable != nextAvail || m_touchpadEnabled != nextEn) {
+            m_touchpadAvailable = nextAvail;
+            m_touchpadEnabled = nextEn;
+            changed = true;
+        }
+    } else if (kind == 3) { // Camera
+        const bool nextAvail = (value >= 0);
+        const bool nextEn = nextAvail ? (value == 1) : m_cameraEnabled;
+        if (m_cameraAvailable != nextAvail || m_cameraEnabled != nextEn) {
+            m_cameraAvailable = nextAvail;
+            m_cameraEnabled = nextEn;
+            changed = true;
+        }
+    }
+    if (changed) {
+        emit deviceTogglesChanged();
+    }
+}
+
+void BackendBridge::refreshCameraToggle()
+{
+    if (!m_worker || m_deviceToggleWrites > 0) return;
+    QMetaObject::invokeMethod(m_worker, [this]() {
+        QString err;
+        int32_t cam = -1;
+        if (m_worker->api.ensureOpen(err) && m_worker->api.get_camera) {
+            cam = m_worker->api.get_camera();
+        }
+        QMetaObject::invokeMethod(this, [this, cam]() {
+            if (m_deviceToggleWrites > 0) return;
+            const bool nextAvail = (cam >= 0);
+            const bool nextEn = nextAvail ? (cam == 1) : m_cameraEnabled;
+            if (m_cameraAvailable != nextAvail || m_cameraEnabled != nextEn) {
+                m_cameraAvailable = nextAvail;
+                m_cameraEnabled = nextEn;
+                emit deviceTogglesChanged();
+            }
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+}
+
+void BackendBridge::refreshDeviceToggles()
+{
+    if (!m_worker || m_deviceToggleWrites > 0) return;
+    if (m_deviceTogglesPending.exchange(true)) return;
+    QMetaObject::invokeMethod(m_worker, [this]() {
+        QString err;
+        int32_t bt = -1, tp = -1, cam = -1, num = -1;
+        if (m_worker->api.ensureOpen(err)) {
+            m_worker->ensureSysWatcherStarted();
+            if (m_worker->api.get_bluetooth) bt = m_worker->api.get_bluetooth();
+            if (m_worker->api.get_touchpad) tp = m_worker->api.get_touchpad();
+            if (m_worker->api.get_camera) cam = m_worker->api.get_camera();
+            if (m_worker->api.get_numlock) num = m_worker->api.get_numlock();
+        }
+        QMetaObject::invokeMethod(this, [this, bt, tp, cam, num]() {
+            m_deviceTogglesPending.store(false);
+            if (m_deviceToggleWrites > 0) {
+                return;
+            }
+            const bool nextBtAvail = (bt >= 0);
+            const bool nextBtEn = nextBtAvail ? (bt == 1) : m_bluetoothEnabled;
+            const bool nextTpAvail = (tp >= 0);
+            const bool nextTpEn = nextTpAvail ? (tp == 1) : m_touchpadEnabled;
+            const bool nextCamAvail = (cam >= 0);
+            const bool nextCamEn = nextCamAvail ? (cam == 1) : m_cameraEnabled;
+            const bool nextNumEn = (num >= 0) ? (num == 1) : m_numLockEnabled;
+
+            const bool changed = (m_bluetoothAvailable != nextBtAvail)
+                              || (m_bluetoothEnabled != nextBtEn)
+                              || (m_touchpadAvailable != nextTpAvail)
+                              || (m_touchpadEnabled != nextTpEn)
+                              || (m_cameraAvailable != nextCamAvail)
+                              || (m_cameraEnabled != nextCamEn)
+                              || (m_numLockEnabled != nextNumEn);
+            m_bluetoothAvailable = nextBtAvail;
+            m_bluetoothEnabled = nextBtEn;
+            m_touchpadAvailable = nextTpAvail;
+            m_touchpadEnabled = nextTpEn;
+            m_cameraAvailable = nextCamAvail;
+            m_cameraEnabled = nextCamEn;
+            m_numLockEnabled = nextNumEn;
+            if (changed) {
+                emit deviceTogglesChanged();
+            }
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+}
+
+void BackendBridge::setBluetoothEnabled(bool enabled)
+{
+    if (!m_worker) return;
+    const bool prev = m_bluetoothEnabled;
+    m_bluetoothEnabled = enabled;
+    ++m_deviceToggleWrites;
+    emit deviceTogglesChanged();
+    QMetaObject::invokeMethod(m_worker, [this, enabled, prev]() {
+        QString err;
+        bool ok = false;
+        if (m_worker->api.ensureOpen(err) && m_worker->api.set_bluetooth) {
+            ok = (m_worker->api.set_bluetooth(enabled) == 0);
+        }
+        int32_t actual = -1;
+        if (m_worker->api.get_bluetooth) {
+            actual = m_worker->api.get_bluetooth();
+        }
+        QMetaObject::invokeMethod(this, [this, ok, actual, prev, enabled]() {
+            m_deviceToggleWrites = std::max(0, m_deviceToggleWrites - 1);
+            if (!ok) {
+                m_bluetoothEnabled = (actual >= 0) ? (actual == 1) : prev;
+                emit deviceTogglesChanged();
+                emit toastRequested(QStringLiteral("切换蓝牙开关失败"), true);
+            } else {
+                if (actual >= 0) {
+                    m_bluetoothAvailable = true;
+                    m_bluetoothEnabled = (actual == 1);
+                    emit deviceTogglesChanged();
+                }
+                appendLog(m_bluetoothEnabled ? QStringLiteral("[OK] bluetooth on") : QStringLiteral("[OK] bluetooth off"));
+            }
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+}
+
+void BackendBridge::setTouchpadEnabled(bool enabled)
+{
+    if (!m_worker) return;
+    const bool prev = m_touchpadEnabled;
+    m_touchpadEnabled = enabled;
+    ++m_deviceToggleWrites;
+    emit deviceTogglesChanged();
+    QMetaObject::invokeMethod(m_worker, [this, enabled, prev]() {
+        QString err;
+        bool ok = false;
+        if (m_worker->api.ensureOpen(err) && m_worker->api.set_touchpad) {
+            ok = (m_worker->api.set_touchpad(enabled) == 0);
+        }
+        QThread::msleep(120);
+        int32_t actual = -1;
+        if (m_worker->api.get_touchpad) actual = m_worker->api.get_touchpad();
+        QMetaObject::invokeMethod(this, [this, ok, prev, actual, enabled]() {
+            m_deviceToggleWrites = std::max(0, m_deviceToggleWrites - 1);
+            if (!ok) {
+                m_touchpadEnabled = prev;
+                emit toastRequested(QStringLiteral("切换触摸板失败"), true);
+            } else if (actual >= 0) {
+                m_touchpadEnabled = (actual == 1);
+                appendLog(m_touchpadEnabled ? QStringLiteral("[OK] touchpad on") : QStringLiteral("[OK] touchpad off"));
+            } else {
+                appendLog(enabled ? QStringLiteral("[OK] touchpad on") : QStringLiteral("[OK] touchpad off"));
+            }
+            emit deviceTogglesChanged();
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+}
+
+void BackendBridge::setCameraEnabled(bool enabled)
+{
+    if (!m_worker) return;
+    const bool prev = m_cameraEnabled;
+    m_cameraEnabled = enabled;
+    ++m_deviceToggleWrites;
+    emit deviceTogglesChanged();
+    QMetaObject::invokeMethod(m_worker, [this, enabled, prev]() {
+        QString err;
+        int32_t rc = -1;
+        if (m_worker->api.ensureOpen(err) && m_worker->api.set_camera) {
+            rc = m_worker->api.set_camera(enabled);
+        }
+        int32_t actual = -1;
+        if (m_worker->api.get_camera) {
+            actual = m_worker->api.get_camera();
+        }
+        QMetaObject::invokeMethod(this, [this, rc, actual, prev, enabled]() {
+            m_deviceToggleWrites = std::max(0, m_deviceToggleWrites - 1);
+            if (actual >= 0) {
+                m_cameraAvailable = true;
+                m_cameraEnabled = (actual == 1);
+            } else if (rc != 0) {
+                m_cameraEnabled = prev;
+            }
+            emit deviceTogglesChanged();
+            if (rc == 0) {
+                appendLog(m_cameraEnabled ? QStringLiteral("[OK] camera device enabled")
+                                          : QStringLiteral("[OK] camera device disabled"));
+                emit toastRequested(m_cameraEnabled ? QStringLiteral("网络摄像头已启用")
+                                                    : QStringLiteral("网络摄像头已禁用"),
+                                    false);
+            } else if (rc == -3) {
+                emit toastRequested(QStringLiteral("已取消管理员授权，摄像头状态未变更"), false);
+            } else {
+                emit toastRequested(QStringLiteral("切换网络摄像头失败"), true);
+            }
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+}
+
+void BackendBridge::setNumLockEnabled(bool enabled)
+{
+    if (!m_worker) return;
+    const bool prev = m_numLockEnabled;
+    m_numLockEnabled = enabled;
+    ++m_deviceToggleWrites;
+    emit deviceTogglesChanged();
+    QMetaObject::invokeMethod(m_worker, [this, enabled, prev]() {
+        QString err;
+        bool ok = false;
+        if (m_worker->api.ensureOpen(err) && m_worker->api.set_numlock) {
+            ok = (m_worker->api.set_numlock(enabled) == 0);
+        }
+        QThread::msleep(50);
+        int32_t actual = -1;
+        if (m_worker->api.get_numlock) actual = m_worker->api.get_numlock();
+        QMetaObject::invokeMethod(this, [this, ok, prev, actual]() {
+            m_deviceToggleWrites = std::max(0, m_deviceToggleWrites - 1);
+            if (!ok) {
+                m_numLockEnabled = prev;
+                emit toastRequested(QStringLiteral("切换数字键盘锁定失败"), true);
+            } else if (actual >= 0) {
+                m_numLockEnabled = (actual == 1);
+            }
+            emit deviceTogglesChanged();
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+}
+
 void BackendBridge::emitModeOsd(const QString &kind, const QString &mode, bool quickCool)
 {
     if (!m_osdEnabled) {
@@ -779,6 +1077,10 @@ void BackendBridge::emitModeOsd(const QString &kind, const QString &mode, bool q
 
 void BackendBridge::handleNumLockEvent(bool enabled)
 {
+    if (m_numLockEnabled != enabled) {
+        m_numLockEnabled = enabled;
+        emit deviceTogglesChanged();
+    }
     if (!m_osdEnabled) {
         return;
     }
@@ -876,8 +1178,39 @@ void BackendBridge::setBusyCount(int delta)
     }
 }
 
+void BackendBridge::refreshSilent()
+{
+    if (!m_worker || m_inflightWrites > 0) return;
+    if (m_silentRefreshPending.exchange(true)) return;
+    const uint64_t opSeq = m_writeSeq;
+    QMetaObject::invokeMethod(m_worker, [this, opSeq]() {
+        QString err;
+        QByteArray json;
+        bool ok = false;
+        if (m_worker->api.ensureOpen(err)) {
+            char *out = nullptr;
+            char *cerr = nullptr;
+            if (m_worker->api.status_json(m_worker->api.handle, &out, &cerr) == 0) {
+                json = m_worker->api.takeBytes(out);
+                ok = true;
+            } else {
+                m_worker->api.takeString(cerr);
+            }
+        }
+        const bool officialRunning = m_worker->checkOfficialRunning(false);
+        QMetaObject::invokeMethod(this, [this, ok, json, officialRunning, opSeq]() {
+            m_silentRefreshPending.store(false);
+            updateOfficialAppRunning(officialRunning);
+            if (ok && m_writeSeq == opSeq && m_inflightWrites == 0) {
+                parseStatus(json, false, false);
+            }
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+}
+
 void BackendBridge::refresh()
 {
+    refreshDeviceToggles();
     setBusyCount(+1);
     QMetaObject::invokeMethod(m_worker, [this]() {
         QString err;
@@ -1634,7 +1967,7 @@ void BackendBridge::parseTelemetry(const QByteArray &output)
     }
 }
 
-void BackendBridge::parseStatus(const QByteArray &output)
+void BackendBridge::parseStatus(const QByteArray &output, bool pushHistory, bool logAnomaly)
 {
     QJsonParseError error{};
     const QJsonDocument document = QJsonDocument::fromJson(output, &error);
@@ -1670,7 +2003,9 @@ void BackendBridge::parseStatus(const QByteArray &output)
     m_acOnline = power.value("ac_online").toBool();
     applyCpuTelemetry(cpu);
     applyGpuTelemetry(gpu);
-    pushTempHistory(m_cpuTemperature, m_gpuTemperature);
+    if (pushHistory) {
+        pushTempHistory(m_cpuTemperature, m_gpuTemperature);
+    }
 
     m_cpuName = machine.value("cpu_name").toString();
     m_ecVersion = machine.value("ec_version").toString();
@@ -1724,7 +2059,7 @@ void BackendBridge::parseStatus(const QByteArray &output)
         m_fanCurve.append(row);
     }
 
-    updateFanCurveAnomalyState(true);
+    updateFanCurveAnomalyState(logAnomaly);
     m_message = "ready";
     m_ready = true;
     emit modeStateChanged();

@@ -1986,6 +1986,7 @@ dependencies = [
  "ksni",
  "serde_json",
  "tray-icon",
+ "windows",
  "xptera-backend-linux",
  "xptera-backend-windows",
  "xptera-core",

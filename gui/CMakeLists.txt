@@ -28,6 +28,7 @@ set(APP_PAGE_FILES
     qml/pages/HomePage.qml
     qml/pages/TuningPage.qml
     qml/pages/LightingPage.qml
+    qml/pages/DisplayPage.qml
     qml/pages/SystemPage.qml
 )
 
@@ -42,6 +43,8 @@ qt_add_executable(XPtera WIN32 MACOSX_BUNDLE
     src/main.cpp
     src/backendbridge.h
     src/backendbridge.cpp
+    src/displaycontroller.h
+    src/displaycontroller.cpp
     ${APP_PLATFORM_SOURCES}
 )
 
@@ -61,6 +64,7 @@ if(MSVC)
         Qt6::Quick
         Qt6::QuickControls2
         md3Core
+        mscms
     )
     target_link_options(XPtera PRIVATE
         "/WHOLEARCHIVE:md3Core"

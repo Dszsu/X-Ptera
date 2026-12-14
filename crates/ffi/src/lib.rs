@@ -2,6 +2,8 @@
 //! for zero-process-overhead in-process hardware control from Qt 6 / C++.
 
 mod numlock;
+mod sysctrl;
+mod syswatch;
 mod tray;
 
 use numlock::{NumLockCallback, XPteraNumLockWatcher};
@@ -573,6 +575,16 @@ pub unsafe extern "C" fn xptera_tray_create(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn xptera_tray_set_state(
+    handle: *mut XPteraTrayHandle,
+    mode_code: u8,
+    quick_cool: bool,
+    ac_online: bool,
+) {
+    tray::set_tray_state(handle, mode_code, quick_cool, ac_online);
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn xptera_tray_destroy(handle: *mut XPteraTrayHandle) {
     tray::destroy_tray(handle);
 }
@@ -639,4 +651,69 @@ pub unsafe extern "C" fn xptera_numlock_watcher_start(
 #[no_mangle]
 pub unsafe extern "C" fn xptera_numlock_watcher_stop(handle: *mut XPteraNumLockWatcher) {
     numlock::stop(handle);
+}
+
+#[no_mangle]
+pub extern "C" fn xptera_get_bluetooth() -> i32 {
+    sysctrl::get_bluetooth()
+}
+
+#[no_mangle]
+pub extern "C" fn xptera_set_bluetooth(enabled: bool) -> i32 {
+    sysctrl::set_bluetooth(enabled)
+}
+
+#[no_mangle]
+pub extern "C" fn xptera_get_touchpad() -> i32 {
+    sysctrl::get_touchpad()
+}
+
+#[no_mangle]
+pub extern "C" fn xptera_set_touchpad(enabled: bool) -> i32 {
+    sysctrl::set_touchpad(enabled)
+}
+
+#[no_mangle]
+pub extern "C" fn xptera_get_camera() -> i32 {
+    sysctrl::get_camera()
+}
+
+#[no_mangle]
+pub extern "C" fn xptera_set_camera(enabled: bool) -> i32 {
+    sysctrl::set_camera(enabled)
+}
+
+#[no_mangle]
+pub extern "C" fn xptera_set_camera_direct(enabled: bool) -> i32 {
+    sysctrl::set_camera_direct(enabled)
+}
+
+#[no_mangle]
+pub extern "C" fn xptera_get_numlock() -> i32 {
+    sysctrl::get_numlock()
+}
+
+#[no_mangle]
+pub extern "C" fn xptera_set_numlock(enabled: bool) -> i32 {
+    sysctrl::set_numlock(enabled)
+}
+
+#[no_mangle]
+pub extern "C" fn xptera_sys_watch_start(
+    callback: syswatch::SysEventCallback,
+    user_data: *mut c_void,
+) -> *mut c_void {
+    match syswatch::start(callback, user_data) {
+        Some(watcher) => Box::into_raw(watcher).cast::<c_void>(),
+        None => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn xptera_sys_watch_stop(handle: *mut c_void) {
+    if handle.is_null() {
+        return;
+    }
+    let watcher = unsafe { Box::from_raw(handle.cast::<syswatch::SysWatcher>()) };
+    syswatch::stop(watcher);
 }

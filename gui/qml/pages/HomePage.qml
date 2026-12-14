@@ -891,19 +891,19 @@ Controls.ScrollView {
 
                     Rectangle { Layout.fillWidth: true; height: 1; color: Theme.color.outlineVariant }
 
-                    // USB Charging
+                    // Fn key lock
                     RowLayout {
                         Layout.fillWidth: true
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 1
-                            Text { Layout.fillWidth: true; text: "关机 USB 供电"; color: Theme.color.onSurfaceColor; font.pixelSize: 13; font.weight: Font.Medium }
-                            Text { Layout.fillWidth: true; text: "关机后允许 USB 接口对外充电"; color: Theme.color.onSurfaceVariantColor; font.pixelSize: 11 }
+                            Text { Layout.fillWidth: true; text: "Fn 键硬件锁"; color: Theme.color.onSurfaceColor; font.pixelSize: 13; font.weight: Font.Medium }
+                            Text { Layout.fillWidth: true; text: "锁定顶部 F1–F12 功能键模式"; color: Theme.color.onSurfaceVariantColor; font.pixelSize: 11 }
                         }
                         Switch {
                             autoToggle: false
-                            checked: Backend.usbCharging
-                            onToggled: function(next) { Backend.setUsbCharging(next) }
+                            checked: Backend.fnKeyLocked
+                            onToggled: function(next) { Backend.setFnKeyLock(next) }
                         }
                     }
                 }

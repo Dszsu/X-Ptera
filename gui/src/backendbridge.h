@@ -86,6 +86,13 @@ class BackendBridge : public QObject
     Q_PROPERTY(QString fanCurveAnomalyHint READ fanCurveAnomalyHint NOTIFY settingsChanged)
     Q_PROPERTY(bool osdEnabled READ osdEnabled NOTIFY osdEnabledChanged)
     Q_PROPERTY(bool autoStartEnabled READ autoStartEnabled NOTIFY autoStartEnabledChanged)
+    Q_PROPERTY(bool bluetoothAvailable READ bluetoothAvailable NOTIFY deviceTogglesChanged)
+    Q_PROPERTY(bool bluetoothEnabled READ bluetoothEnabled NOTIFY deviceTogglesChanged)
+    Q_PROPERTY(bool touchpadAvailable READ touchpadAvailable NOTIFY deviceTogglesChanged)
+    Q_PROPERTY(bool touchpadEnabled READ touchpadEnabled NOTIFY deviceTogglesChanged)
+    Q_PROPERTY(bool cameraAvailable READ cameraAvailable NOTIFY deviceTogglesChanged)
+    Q_PROPERTY(bool cameraEnabled READ cameraEnabled NOTIFY deviceTogglesChanged)
+    Q_PROPERTY(bool numLockEnabled READ numLockEnabled NOTIFY deviceTogglesChanged)
 
 public:
     explicit BackendBridge(QObject *parent = nullptr);
@@ -158,6 +165,13 @@ public:
     QString fanCurveAnomalyHint() const { return m_fanCurveAnomalyHint; }
     bool osdEnabled() const { return m_osdEnabled; }
     bool autoStartEnabled() const { return m_autoStartEnabled; }
+    bool bluetoothAvailable() const { return m_bluetoothAvailable; }
+    bool bluetoothEnabled() const { return m_bluetoothEnabled; }
+    bool touchpadAvailable() const { return m_touchpadAvailable; }
+    bool touchpadEnabled() const { return m_touchpadEnabled; }
+    bool cameraAvailable() const { return m_cameraAvailable; }
+    bool cameraEnabled() const { return m_cameraEnabled; }
+    bool numLockEnabled() const { return m_numLockEnabled; }
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void refreshTelemetry(bool includeGpuDetail = true);
@@ -183,6 +197,13 @@ public:
     Q_INVOKABLE void clearLog();
     Q_INVOKABLE void setOsdEnabled(bool enabled);
     Q_INVOKABLE void setAutoStartEnabled(bool enabled);
+    Q_INVOKABLE void refreshSilent();
+    Q_INVOKABLE void refreshDeviceToggles();
+    Q_INVOKABLE void refreshCameraToggle();
+    Q_INVOKABLE void setBluetoothEnabled(bool enabled);
+    Q_INVOKABLE void setTouchpadEnabled(bool enabled);
+    Q_INVOKABLE void setCameraEnabled(bool enabled);
+    Q_INVOKABLE void setNumLockEnabled(bool enabled);
 
 signals:
     void telemetryChanged();
@@ -195,6 +216,8 @@ signals:
     void diagnosticsChanged();
     void osdEnabledChanged();
     void autoStartEnabledChanged();
+    void deviceTogglesChanged();
+    void iccExternalChanged();
     void toastRequested(const QString &text, bool isError);
     void modeOsdRequested(const QString &kind, const QString &mode, bool quickCool);
 
@@ -205,6 +228,7 @@ private:
     void handleHardwareModeEvent(uint32_t pmode);
     void handleExternalModeChange(uint8_t modeCode, bool quickCool);
     void handleNumLockEvent(bool enabled);
+    void handleSysEvent(uint32_t kind, int32_t value);
     void writeFanCurveInternal(const QVariantList &curve, bool repairSpeeds, const QString &successToast);
     void updateOfficialAppRunning(bool running);
     void updateFanCurveAnomalyState(bool logOnDetect);
@@ -213,7 +237,7 @@ private:
                                  std::function<int(void *, char **)> workerFn,
                                  bool resyncOnSuccess = false,
                                  const QString &infoToastOnSuccess = QString());
-    void parseStatus(const QByteArray &output);
+    void parseStatus(const QByteArray &output, bool pushHistory = true, bool logAnomaly = true);
     void parseTelemetry(const QByteArray &output);
     void applyCpuTelemetry(const QJsonObject &cpu);
     void applyGpuTelemetry(const QJsonObject &gpu);
@@ -225,10 +249,20 @@ private:
     int m_inflightWrites = 0;
     uint64_t m_writeSeq = 0;
     std::atomic<bool> m_telemetryPending{false};
+    std::atomic<bool> m_silentRefreshPending{false};
+    std::atomic<bool> m_deviceTogglesPending{false};
+    int m_deviceToggleWrites = 0;
     qint64 m_lastOsdMs = 0;
     QString m_lastOsdKey;
     bool m_osdEnabled = true;
     bool m_autoStartEnabled = false;
+    bool m_bluetoothAvailable = false;
+    bool m_bluetoothEnabled = false;
+    bool m_touchpadAvailable = false;
+    bool m_touchpadEnabled = true;
+    bool m_cameraAvailable = false;
+    bool m_cameraEnabled = true;
+    bool m_numLockEnabled = false;
     bool m_busy = false;
     bool m_ready = false;
 
