@@ -165,7 +165,7 @@ Controls.ScrollView {
                 ColumnLayout {
                     spacing: 2
                     Text { text: "电池养护与电源管理"; color: Theme.color.onSurfaceColor; font.pixelSize: 17; font.weight: Font.Bold }
-                    Text { text: "当前电量 " + Backend.batteryPercent + "% · " + (Backend.acOnline ? "交流电源已接入" : "电池放电中"); color: Theme.color.onSurfaceVariantColor; font.pixelSize: 12 }
+                    Text { text: "当前电量 " + Backend.batteryPercent + "% · " + (Backend.chargeMode ? "适配器供电" : (Backend.acOnline ? "USB供电" : "电池供电")); color: Theme.color.onSurfaceVariantColor; font.pixelSize: 12 }
                 }
 
                 GridLayout {

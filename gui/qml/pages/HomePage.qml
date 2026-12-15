@@ -92,10 +92,10 @@ Controls.ScrollView {
                                 font.weight: Font.Bold
                             }
 
-                            // Colorful AC / Battery Pill
+                            // Colorful Adapter / USB / Battery Pill
                             Rectangle {
                                 radius: 12
-                                color: Backend.acOnline ? Theme.color.primaryContainer : Theme.color.tertiaryContainer
+                                color: Backend.chargeMode ? Theme.color.primaryContainer : Theme.color.tertiaryContainer
                                 implicitHeight: 26
                                 implicitWidth: acRow.implicitWidth + 16
                                 Row {
@@ -103,15 +103,15 @@ Controls.ScrollView {
                                     anchors.centerIn: parent
                                     spacing: 5
                                     Text {
-                                        text: Backend.acOnline ? "power" : "battery_std"
+                                        text: Backend.chargeMode ? "power" : (Backend.acOnline ? "usb" : "battery_std")
                                         font.family: Theme.iconFont.name
                                         font.pixelSize: 14
-                                        color: Backend.acOnline ? Theme.color.onPrimaryContainerColor : Theme.color.onTertiaryContainerColor
+                                        color: Backend.chargeMode ? Theme.color.onPrimaryContainerColor : Theme.color.onTertiaryContainerColor
                                         anchors.verticalCenter: parent.verticalCenter
                                     }
                                     Text {
-                                        text: Backend.acOnline ? ("交流供电 · " + Backend.batteryPercent + "%") : ("电池供电 · " + Backend.batteryPercent + "%")
-                                        color: Backend.acOnline ? Theme.color.onPrimaryContainerColor : Theme.color.onTertiaryContainerColor
+                                        text: (Backend.chargeMode ? "适配器供电" : (Backend.acOnline ? "USB供电" : "电池供电")) + " · " + Backend.batteryPercent + "%"
+                                        color: Backend.chargeMode ? Theme.color.onPrimaryContainerColor : Theme.color.onTertiaryContainerColor
                                         font.pixelSize: 11
                                         font.weight: Font.DemiBold
                                         anchors.verticalCenter: parent.verticalCenter
@@ -248,7 +248,7 @@ Controls.ScrollView {
                                     }
 
                                     Text {
-                                        text: modeTile.disabled ? (Backend.acOnline ? "需直流电源" : "需接通电源") : modelData.sub
+                                        text: modeTile.disabled ? "需适配器供电" : modelData.sub
                                         color: modeTile.selected ? modeTile.roleOnContainer : Theme.color.onSurfaceVariantColor
                                         opacity: modeTile.selected ? 0.85 : 1.0
                                         font.pixelSize: 11

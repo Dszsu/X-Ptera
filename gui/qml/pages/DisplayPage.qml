@@ -117,7 +117,7 @@ Controls.ScrollView {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: "接入交流电源自动切至最高刷新率，使用电池供电自动切至低刷新率以延长续航"
+                            text: "适配器供电或USB供电时自动切至最高刷新率，电池供电时自动切至低刷新率以延长续航"
                             color: Theme.color.onSurfaceVariantColor
                             font.pixelSize: 11
                             wrapMode: Text.WordWrap

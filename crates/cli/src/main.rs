@@ -364,14 +364,12 @@ fn print_status(backend: &dyn Backend, json: bool) -> CoreResult<()> {
     println!("battery health: {}", status.battery_health.label());
     println!(
         "power: {} / battery {}%",
-        if status.power_state.ac_online {
-            if status.power_state.charge_mode {
-                "AC"
-            } else {
-                "AC (low-power)"
-            }
+        if status.power_state.charge_mode {
+            "Adapter"
+        } else if status.power_state.ac_online {
+            "USB"
         } else {
-            "DC"
+            "Battery"
         },
         status.power_state.battery_percent
     );

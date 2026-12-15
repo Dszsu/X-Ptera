@@ -180,8 +180,8 @@ Controls.ScrollView {
                     text: Backend.chargeMode
                         ? ("当前处于「" + page.modeDisplayName(Backend.mode) + "」，下方为当前模式预设风扇曲线只读预览（功耗墙数值为自定义模式预设寄存器），调校已禁用；切至「自定义模式」将自动载入自定义参数。")
                         : (Backend.acOnline
-                            ? "当前外接电源未达到直流全功率供电（如 PD 充电），硬件仅允许静音 / 均衡模式，性能调校已禁用；接入原装直流电源后可启用自定义调校。"
-                            : "当前为电池供电，硬件仅允许静音 / 均衡模式，性能调校已禁用；接入原装直流电源后可启用自定义调校。")
+                            ? "当前为USB供电，硬件仅允许静音 / 均衡模式，性能调校已禁用；切换至适配器供电后可启用自定义调校。"
+                            : "当前为电池供电，硬件仅允许静音 / 均衡模式，性能调校已禁用；切换至适配器供电后可启用自定义调校。")
                     color: Theme.color.onTertiaryContainerColor
                     font.pixelSize: 12
                     wrapMode: Text.WordWrap
