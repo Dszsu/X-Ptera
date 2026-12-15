@@ -70,6 +70,22 @@ impl PerformanceMode {
         }
     }
 
+    pub const fn is_battery_mode(self) -> bool {
+        matches!(self, Self::QuietBattery | Self::BalancedBattery)
+    }
+
+    pub const fn is_ac_only(self) -> bool {
+        matches!(self, Self::Performance | Self::Custom)
+    }
+
+    pub const fn default_for_power(ac_online: bool) -> Self {
+        if ac_online {
+            Self::Balanced
+        } else {
+            Self::QuietBattery
+        }
+    }
+
     pub const fn safe_request(self, ac_online: bool) -> Self {
         if ac_online {
             match self {
@@ -79,9 +95,10 @@ impl PerformanceMode {
             }
         } else {
             match self {
-                Self::Quiet => Self::QuietBattery,
-                Self::Balanced | Self::Performance | Self::Custom => Self::BalancedBattery,
-                Self::QuietBattery | Self::BalancedBattery => self,
+                Self::Quiet | Self::Performance | Self::Custom | Self::QuietBattery => {
+                    Self::QuietBattery
+                }
+                Self::Balanced | Self::BalancedBattery => Self::BalancedBattery,
             }
         }
     }
@@ -440,6 +457,7 @@ impl GpuMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct PowerState {
     pub ac_online: bool,
+    pub charge_mode: bool,
     pub battery_percent: u8,
 }
 

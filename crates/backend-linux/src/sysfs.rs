@@ -119,6 +119,7 @@ pub fn read_linux_power_state() -> PowerState {
 
     PowerState {
         ac_online,
+        charge_mode: ac_online,
         battery_percent,
     }
 }

@@ -100,13 +100,18 @@ public:
             constexpr WPARAM kDbtDevnodesChanged = 0x0007;
             constexpr UINT kWmDisplayChange = 0x007E;
             constexpr UINT kWmPowerBroadcast = 0x0218;
+            constexpr WPARAM kPbtApmResumeSuspend = 0x0007;
             constexpr WPARAM kPbtApmPowerStatusChange = 0x000A;
+            constexpr WPARAM kPbtApmResumeAutomatic = 0x0012;
 
             if (msg->message == kWmDeviceChange && msg->wParam == kDbtDevnodesChanged) {
                 if (onDeviceChange) onDeviceChange();
             } else if (msg->message == kWmDisplayChange) {
                 if (onDisplayChange) onDisplayChange();
-            } else if (msg->message == kWmPowerBroadcast && msg->wParam == kPbtApmPowerStatusChange) {
+            } else if (msg->message == kWmPowerBroadcast
+                       && (msg->wParam == kPbtApmPowerStatusChange
+                           || msg->wParam == kPbtApmResumeSuspend
+                           || msg->wParam == kPbtApmResumeAutomatic)) {
                 if (onPowerChange) onPowerChange();
             }
         }
@@ -182,7 +187,7 @@ struct NativeTrayBridge {
     void syncState() const
     {
         if (handle && setStateFn && backend) {
-            setStateFn(handle, modeCodeFromName(backend->mode()), backend->quickCool(), backend->acOnline());
+            setStateFn(handle, modeCodeFromName(backend->mode()), backend->quickCool(), backend->chargeMode());
         }
     }
 
@@ -462,8 +467,10 @@ int main(int argc, char *argv[])
 
     BackendBridge backend;
     DisplayController display(screenshotPath.isEmpty());
-    QObject::connect(&backend, &BackendBridge::powerStateChanged, &display, [&backend, &display]() {
-        display.handlePowerStateChanged(backend.acOnline());
+    QObject::connect(&backend, &BackendBridge::powerStateChanged, &display, [&backend, &display, allowApply = screenshotPath.isEmpty()]() {
+        if (allowApply) {
+            display.handlePowerStateChanged(backend.acOnline());
+        }
     });
     QObject::connect(&display, &DisplayController::toastRequested, &backend, &BackendBridge::toastRequested);
 

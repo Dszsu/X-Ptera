@@ -566,7 +566,7 @@ void DisplayController::loadDefaultPresets()
 void DisplayController::loadPersistedSettings()
 {
     QSettings s;
-    m_autoRefreshSwitch = s.value(QStringLiteral("display/autoRefreshSwitch"), false).toBool();
+    m_autoRefreshSwitch = s.value(QStringLiteral("display/autoRefreshSwitch"), true).toBool();
     m_colorEnhanceEnabled = s.value(QStringLiteral("display/colorEnhanceEnabled"), false).toBool();
     m_colorPresetIndex = std::clamp(s.value(QStringLiteral("display/colorPresetIndex"), 0).toInt(), 0, 5);
 
@@ -735,6 +735,9 @@ void DisplayController::handlePowerStateChanged(bool acOnline)
 
 void DisplayController::applyAutoRefreshForPower(bool acOnline)
 {
+    if (m_refreshRates.isEmpty()) {
+        refreshDisplayInfo();
+    }
     if (m_refreshRates.size() < 2) {
         return;
     }

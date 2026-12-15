@@ -167,3 +167,51 @@ fn gpu_mode_codes_match_ec_spec() {
     assert_eq!(GpuMode::from_code(1), GpuMode::Discrete);
     assert_eq!(GpuMode::from_code(3), GpuMode::Integrated);
 }
+
+#[test]
+fn performance_mode_safe_request_matches_power_policy() {
+    assert_eq!(PerformanceMode::default_for_power(true), PerformanceMode::Balanced);
+    assert_eq!(
+        PerformanceMode::default_for_power(false),
+        PerformanceMode::QuietBattery
+    );
+
+    // AC accepts all 4 AC modes and promotes battery codes back to AC equivalents.
+    assert_eq!(PerformanceMode::QuietBattery.safe_request(true), PerformanceMode::Quiet);
+    assert_eq!(
+        PerformanceMode::BalancedBattery.safe_request(true),
+        PerformanceMode::Balanced
+    );
+    assert_eq!(
+        PerformanceMode::Performance.safe_request(true),
+        PerformanceMode::Performance
+    );
+    assert_eq!(PerformanceMode::Custom.safe_request(true), PerformanceMode::Custom);
+
+    // Battery allows QuietBattery <-> BalancedBattery, while AC-only Performance/Custom fall back
+    // to QuietBattery (matching official ControlCenter Page1.PowerChanged).
+    assert_eq!(
+        PerformanceMode::Quiet.safe_request(false),
+        PerformanceMode::QuietBattery
+    );
+    assert_eq!(
+        PerformanceMode::Balanced.safe_request(false),
+        PerformanceMode::BalancedBattery
+    );
+    assert_eq!(
+        PerformanceMode::Performance.safe_request(false),
+        PerformanceMode::QuietBattery
+    );
+    assert_eq!(
+        PerformanceMode::Custom.safe_request(false),
+        PerformanceMode::QuietBattery
+    );
+    assert_eq!(
+        PerformanceMode::QuietBattery.safe_request(false),
+        PerformanceMode::QuietBattery
+    );
+    assert_eq!(
+        PerformanceMode::BalancedBattery.safe_request(false),
+        PerformanceMode::BalancedBattery
+    );
+}

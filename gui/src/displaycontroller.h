@@ -117,7 +117,7 @@ private:
 
     QVariantList m_refreshRates;
     int m_currentRefreshRate = 0;
-    bool m_autoRefreshSwitch = false;
+    bool m_autoRefreshSwitch = true;
     bool m_lastKnownAcOnline = true;
     bool m_hasPowerState = false;
 

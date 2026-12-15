@@ -187,7 +187,7 @@ Controls.ScrollView {
                             implicitHeight: 86
                             radius: 20
                             readonly property bool selected: page.isModeSelected(modelData.code)
-                            readonly property bool disabled: modelData.needsAc && !Backend.acOnline
+                            readonly property bool disabled: modelData.needsAc && !Backend.chargeMode
 
                             readonly property color roleContainer: Theme.color.primaryContainer
                             readonly property color roleOnContainer: Theme.color.onPrimaryContainerColor
@@ -248,7 +248,7 @@ Controls.ScrollView {
                                     }
 
                                     Text {
-                                        text: modeTile.disabled ? "需接通电源" : modelData.sub
+                                        text: modeTile.disabled ? (Backend.acOnline ? "需直流电源" : "需接通电源") : modelData.sub
                                         color: modeTile.selected ? modeTile.roleOnContainer : Theme.color.onSurfaceVariantColor
                                         opacity: modeTile.selected ? 0.85 : 1.0
                                         font.pixelSize: 11

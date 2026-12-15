@@ -12,6 +12,7 @@
 #include <memory>
 
 class FfiWorker;
+class QTimer;
 
 class BackendBridge : public QObject
 {
@@ -42,6 +43,7 @@ class BackendBridge : public QObject
     Q_PROPERTY(int gpuFanMax READ gpuFanMax NOTIFY gpuIdentityChanged)
     Q_PROPERTY(int batteryPercent READ batteryPercent NOTIFY powerStateChanged)
     Q_PROPERTY(bool acOnline READ acOnline NOTIFY powerStateChanged)
+    Q_PROPERTY(bool chargeMode READ chargeMode NOTIFY powerStateChanged)
     Q_PROPERTY(bool gpuAvailable READ gpuAvailable NOTIFY gpuIdentityChanged)
     Q_PROPERTY(QString gpuName READ gpuName NOTIFY gpuIdentityChanged)
     Q_PROPERTY(double gpuPowerWatts READ gpuPowerWatts NOTIFY telemetryChanged)
@@ -124,6 +126,7 @@ public:
     int gpuFanMax() const { return m_gpuFanMax; }
     int batteryPercent() const { return m_batteryPercent; }
     bool acOnline() const { return m_acOnline; }
+    bool chargeMode() const { return m_chargeMode; }
     bool gpuAvailable() const { return m_gpuAvailable; }
     QString gpuName() const { return m_gpuName; }
     double gpuPowerWatts() const { return m_gpuPowerWatts; }
@@ -244,6 +247,10 @@ private:
     };
 
     void setBusyCount(int delta);
+    static bool isBatteryPerformanceMode(const QString &mode);
+    static bool isAcPerformanceMode(const QString &mode);
+    void applyPerformanceModeInternal(const QString &mode, bool showOsd);
+    bool reconcileModeForPowerState(bool acOnline, bool chargeMode, bool powerTransition, bool chargeTransition, bool allowOsd);
     void emitModeOsd(const QString &kind, const QString &mode, bool quickCool);
     void handleHardwareModeEvent(uint32_t pmode, uint64_t eventWriteSeq);
     void handleExternalModeChange(uint8_t modeCode, bool quickCool, uint64_t polledWriteSeq);
@@ -277,6 +284,7 @@ private:
 
     QThread m_workerThread;
     FfiWorker *m_worker = nullptr;
+    QTimer *m_powerSyncTimer = nullptr;
     int m_inflightWrites = 0;
     uint64_t m_writeSeq = 0;
     qint64 m_modeHoldUntilMs = 0;
@@ -301,6 +309,9 @@ private:
     bool m_numLockEnabled = false;
     bool m_busy = false;
     bool m_ready = false;
+    bool m_hasPowerState = false;
+    bool m_isScreenshotMode = false;
+    QString m_lastAcMode = QStringLiteral("Balanced");
 
     QString m_backend;
     QString m_cpuName;
@@ -324,6 +335,7 @@ private:
     int m_gpuFanMax = 0;
     int m_batteryPercent = 0;
     bool m_acOnline = true;
+    bool m_chargeMode = true;
     bool m_gpuAvailable = false;
     QString m_gpuName;
     double m_gpuPowerWatts = 0.0;

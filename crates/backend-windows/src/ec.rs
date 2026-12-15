@@ -65,8 +65,10 @@ fn fast_win32_power_state() -> Option<PowerState> {
     let mut sps = SystemPowerStatus::default();
     let ok = unsafe { GetSystemPowerStatus(&mut sps) };
     if ok != 0 && sps.ac_line_status <= 1 && sps.battery_life_percent <= 100 {
+        let ac = sps.ac_line_status == 1;
         Some(PowerState {
-            ac_online: sps.ac_line_status == 1,
+            ac_online: ac,
+            charge_mode: ac,
             battery_percent: sps.battery_life_percent,
         })
     } else {
@@ -199,6 +201,28 @@ impl WindowsBackend {
         }
         self.ec_mailbox_dirty.store(!ready, Ordering::Relaxed);
         Ok(())
+    }
+
+    fn read_power_state_locked(
+        &self,
+        method: &AcpiMethod,
+        win32_fast: Option<PowerState>,
+    ) -> CoreResult<PowerState> {
+        if let Some(mut fast) = win32_fast {
+            if let Ok(flags) = self.ec_read_with_dirty(method, 15) {
+                fast.charge_mode = flags & 0x10 != 0;
+            }
+            return Ok(fast);
+        }
+        self.ec_trigger_read_burst(method, 15, 2)?;
+        let flags = Self::ec_read_burst_byte(method, 0)?;
+        let battery = Self::ec_read_burst_byte(method, 1)?;
+        let charge_mode = flags & 0x10 != 0;
+        Ok(PowerState {
+            ac_online: (flags & 0x11) != 0,
+            charge_mode,
+            battery_percent: battery.min(100),
+        })
     }
 
     fn ec_read_burst_byte(method: &AcpiMethod, offset: u8) -> CoreResult<u8> {
@@ -648,17 +672,9 @@ impl Backend for WindowsBackend {
     }
 
     fn power_state(&self) -> CoreResult<PowerState> {
-        if let Some(fast) = fast_win32_power_state() {
-            return Ok(fast);
-        }
+        let fast = fast_win32_power_state();
         let method = self.lock_wmi()?;
-        self.ec_trigger_read_burst(&method, 15, 2)?;
-        let flags = Self::ec_read_burst_byte(&method, 0)?;
-        let battery = Self::ec_read_burst_byte(&method, 1)?;
-        Ok(PowerState {
-            ac_online: flags & 0x10 != 0,
-            battery_percent: battery.min(100),
-        })
+        self.read_power_state_locked(&method, fast)
     }
 
     fn thermal_state(&self) -> CoreResult<ThermalState> {
@@ -686,14 +702,13 @@ impl Backend for WindowsBackend {
 
     fn set_performance_mode(&self, mode: PerformanceMode) -> CoreResult<()> {
         let method = self.lock_wmi()?;
-        let ac_online = match fast_win32_power_state() {
-            Some(pwr) => pwr.ac_online,
-            None => self.ec_read_with_dirty(&method, 15)? & 0x10 != 0,
-        };
-        let safe_mode = mode.safe_request(ac_online);
-        // Write active performance mode directly to BRAM[96] (`0x2260`) and mark eFlash dirty.
-        // (`BRAM[112]` / `0x2270` is unreferenced in EC 01.09, and Quick Cool `BRAM[102]` is
-        // enforced automatically across mode switches by EC task `0x8A39`.)
+        // Official ControlCenter `GetChargeMode()` gates performance modes 0..3 strictly on
+        // `EC[15] & 0x10 != 0`: USB-C PD chargers set Windows ACLineStatus=1 with EC[15] bit4=0,
+        // where EC firmware rejects 0..3 back to QuietBattery(4) and only accepts 4/5.
+        let charge_mode = self.ec_read_with_dirty(&method, 15)? & 0x10 != 0;
+        let safe_mode = mode.safe_request(charge_mode);
+        let br112 = Self::index_read_locked(&method, 112).unwrap_or(0);
+        let _ = Self::index_write_locked(&method, 112, br112 | 1);
         Self::index_write_locked(&method, 96, safe_mode.code())?;
         Self::notify_ec_locked(&method)?;
 
@@ -1092,18 +1107,7 @@ impl Backend for WindowsBackend {
                 0
             };
             let fan = self.fan_state_locked(&method)?;
-            let pwr = match power_state {
-                Some(fast) => fast,
-                None => {
-                    self.ec_trigger_read_burst(&method, 15, 2)?;
-                    let flags = Self::ec_read_burst_byte(&method, 0)?;
-                    let battery = Self::ec_read_burst_byte(&method, 1)?;
-                    PowerState {
-                        ac_online: flags & 0x10 != 0,
-                        battery_percent: battery.min(100),
-                    }
-                }
-            };
+            let pwr = self.read_power_state_locked(&method, power_state)?;
             let mode_code = Self::index_read_locked(&method, 96)?;
             let mode = PerformanceMode::from_code(mode_code).ok_or_else(|| {
                 CoreError::Hardware(format!("unknown performance mode: {mode_code}"))
@@ -1231,18 +1235,7 @@ impl Backend for WindowsBackend {
             }
             let gpu_mode = GpuMode::from_code(gpu_code);
 
-            let power_state = match power_fast {
-                Some(fast) => fast,
-                None => {
-                    self.ec_trigger_read_burst(&method, 15, 2)?;
-                    let flags = Self::ec_read_burst_byte(&method, 0)?;
-                    let battery = Self::ec_read_burst_byte(&method, 1)?;
-                    PowerState {
-                        ac_online: flags & 0x10 != 0,
-                        battery_percent: battery.min(100),
-                    }
-                }
-            };
+            let power_state = self.read_power_state_locked(&method, power_fast)?;
 
             let quick_cool = Self::index_read_locked(&method, 102).unwrap_or(0) == 1;
             let usb_charging = Self::smi_locked(&method, SmiPacket::read(3)).unwrap_or(0) == 1;

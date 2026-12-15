@@ -48,7 +48,8 @@ struct XPteraTelemetryRaw {
     uint16_t gpu_rpm;
     uint16_t cpu_max_rpm;
     uint16_t gpu_max_rpm;
-    uint16_t _reserved_pad;
+    uint8_t charge_mode;
+    uint8_t _reserved_pad;
     uint32_t cpu_clock_mhz;
     uint32_t gpu_core_clock_mhz;
     uint32_t gpu_mem_clock_mhz;
@@ -732,11 +733,12 @@ BackendBridge::BackendBridge(QObject *parent)
     : QObject(parent)
 {
     QSettings settings;
+    m_isScreenshotMode = QCoreApplication::arguments().contains(QStringLiteral("--screenshot"));
     m_osdEnabled = settings.value(QStringLiteral("osd/enabled"), true).toBool();
     QString existingCmd;
     m_autoStartEnabled = queryOsAutoStartEnabled(&existingCmd);
     // Keep the registered executable path fresh if the app was moved/reinstalled (skip under --screenshot).
-    if (m_autoStartEnabled && !QCoreApplication::arguments().contains(QStringLiteral("--screenshot"))) {
+    if (m_autoStartEnabled && !m_isScreenshotMode) {
 #ifdef Q_OS_WINDOWS
         if (existingCmd.compare(desiredWindowsAutoStartCommand(), Qt::CaseInsensitive) != 0) {
             QString ignored;
@@ -750,6 +752,15 @@ BackendBridge::BackendBridge(QObject *parent)
         }
 #endif
     }
+
+    m_powerSyncTimer = new QTimer(this);
+    m_powerSyncTimer->setSingleShot(true);
+    m_powerSyncTimer->setInterval(120);
+    connect(m_powerSyncTimer, &QTimer::timeout, this, [this]() {
+        if (m_ready) {
+            refreshTelemetry(false);
+        }
+    });
 
     m_worker = new FfiWorker();
     m_worker->bridge = this;
@@ -818,6 +829,12 @@ void BackendBridge::handleSysEvent(uint32_t kind, int32_t value)
 {
     if (kind == 4) {
         emit iccExternalChanged();
+        return;
+    }
+    if (kind == 5) { // OS AC/Battery power-source change (works even when hidden/--tray)
+        if (m_powerSyncTimer) {
+            m_powerSyncTimer->start();
+        }
         return;
     }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -1162,6 +1179,9 @@ void BackendBridge::handleExternalModeChange(uint8_t modeCode, bool quickCool, u
     }
     m_mode = nextMode;
     m_quickCool = quickCool;
+    if (m_chargeMode && isAcPerformanceMode(m_mode)) {
+        m_lastAcMode = m_mode;
+    }
     emit modeStateChanged();
 
     if (modeFamily(m_mode) != modeFamily(prevMode)) {
@@ -1211,6 +1231,9 @@ void BackendBridge::handleHardwareModeEvent(uint32_t /*pmode*/, uint64_t eventWr
                     const QString nextMode = modeNameFromCode(modeCode);
                     if (!nextMode.isEmpty()) {
                         m_mode = nextMode;
+                        if (m_chargeMode && isAcPerformanceMode(m_mode)) {
+                            m_lastAcMode = m_mode;
+                        }
                     }
                     m_quickCool = q;
                     emit modeStateChanged();
@@ -1294,9 +1317,10 @@ void BackendBridge::refresh()
         }
         const bool officialRunning = m_worker->checkOfficialRunning(true);
         QMetaObject::invokeMethod(this, [this, ok, json, err, officialRunning, opSeq]() {
+            setBusyCount(-1);
             updateOfficialAppRunning(officialRunning);
             if (ok) {
-                if (m_writeSeq == opSeq) {
+                if (m_writeSeq == opSeq && m_inflightWrites == 0) {
                     parseStatus(json);
                 }
             } else {
@@ -1305,7 +1329,6 @@ void BackendBridge::refresh()
                 emit settingsChanged();
                 emit toastRequested(err, true);
             }
-            setBusyCount(-1);
         }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);
 }
@@ -1356,11 +1379,19 @@ void BackendBridge::refreshTelemetry(bool includeGpuDetail)
                     if (!nextMode.isEmpty()) m_mode = nextMode;
                     m_quickCool = nextQuickCool;
 
+                    const bool prevPowerKnown = m_hasPowerState;
+                    const bool prevAc = m_acOnline;
+                    const bool prevCharge = m_chargeMode;
                     const bool nextAc = raw.ac_online != 0;
+                    const bool nextCharge = raw.charge_mode != 0;
                     const int nextBat = static_cast<int>(raw.battery_percent);
-                    const bool pwrChanged = (nextAc != m_acOnline) || (nextBat != m_batteryPercent);
+                    const bool pwrChanged = !m_hasPowerState || (nextAc != m_acOnline) || (nextCharge != m_chargeMode) || (nextBat != m_batteryPercent);
+                    const bool powerTransition = prevPowerKnown && (nextAc != prevAc);
+                    const bool chargeTransition = prevPowerKnown && (nextCharge != prevCharge);
                     m_acOnline = nextAc;
+                    m_chargeMode = nextCharge;
                     m_batteryPercent = nextBat;
+                    m_hasPowerState = true;
 
                     bool gpuIdChanged = false;
                     if (raw.cpu_max_rpm > 0 && static_cast<int>(raw.cpu_max_rpm) != m_cpuFanMax) {
@@ -1404,7 +1435,9 @@ void BackendBridge::refreshTelemetry(bool includeGpuDetail)
                     if (gpuIdChanged) emit gpuIdentityChanged();
                     emit telemetryChanged();
 
-                    if (m_ready && !prevMode.isEmpty()) {
+                    const bool autoSwitched = reconcileModeForPowerState(
+                        m_acOnline, m_chargeMode, powerTransition, chargeTransition, m_ready);
+                    if (!autoSwitched && m_ready && !prevMode.isEmpty()) {
                         if (modeFamily(m_mode) != modeFamily(prevMode)) {
                             emitModeOsd(QStringLiteral("mode"), m_mode, m_quickCool);
                             refresh();
@@ -1538,25 +1571,65 @@ void BackendBridge::dispatchOptimisticWrite(const QString &opKey,
         Qt::QueuedConnection);
 }
 
+bool BackendBridge::isBatteryPerformanceMode(const QString &mode)
+{
+    return mode == QLatin1String("QuietBattery") || mode == QLatin1String("BalancedBattery");
+}
+
+bool BackendBridge::isAcPerformanceMode(const QString &mode)
+{
+    return mode == QLatin1String("Quiet")
+        || mode == QLatin1String("Balanced")
+        || mode == QLatin1String("Performance")
+        || mode == QLatin1String("Custom");
+}
+
 void BackendBridge::setPerformanceMode(const QString &mode)
 {
-    const QString prevMode = m_mode;
-    if (mode == "quiet") {
-        m_mode = m_acOnline ? "Quiet" : "QuietBattery";
-    } else if (mode == "balanced") {
-        m_mode = m_acOnline ? "Balanced" : "BalancedBattery";
-    } else if (mode == "performance") {
-        m_mode = "Performance";
-    } else if (mode == "custom") {
-        m_mode = "Custom";
-    }
-    emit modeStateChanged();
-    emitModeOsd(QStringLiteral("mode"), m_mode, m_quickCool);
+    applyPerformanceModeInternal(mode, true);
+}
 
-    const QByteArray modeUtf8 = mode.toUtf8();
+void BackendBridge::applyPerformanceModeInternal(const QString &mode, bool showOsd)
+{
+    const QString prevMode = m_mode;
+    const QString lower = mode.trimmed().toLower();
+    QString ffiMode = lower;
+    if (lower == QLatin1String("quiet") || lower == QLatin1String("quiet-battery") || lower == QLatin1String("quietbattery")) {
+        m_mode = m_chargeMode ? QStringLiteral("Quiet") : QStringLiteral("QuietBattery");
+        ffiMode = QStringLiteral("quiet");
+    } else if (lower == QLatin1String("balanced") || lower == QLatin1String("balanced-battery") || lower == QLatin1String("balancedbattery")) {
+        m_mode = m_chargeMode ? QStringLiteral("Balanced") : QStringLiteral("BalancedBattery");
+        ffiMode = QStringLiteral("balanced");
+    } else if (lower == QLatin1String("performance")) {
+        if (m_chargeMode) {
+            m_mode = QStringLiteral("Performance");
+            ffiMode = QStringLiteral("performance");
+        } else {
+            m_mode = QStringLiteral("QuietBattery");
+            ffiMode = QStringLiteral("quiet");
+        }
+    } else if (lower == QLatin1String("custom")) {
+        if (m_chargeMode) {
+            m_mode = QStringLiteral("Custom");
+            ffiMode = QStringLiteral("custom");
+        } else {
+            m_mode = QStringLiteral("QuietBattery");
+            ffiMode = QStringLiteral("quiet");
+        }
+    }
+    if (m_chargeMode && isAcPerformanceMode(m_mode)) {
+        m_lastAcMode = m_mode;
+    }
+    m_modeHoldUntilMs = QDateTime::currentMSecsSinceEpoch() + 2500;
+    emit modeStateChanged();
+    if (showOsd) {
+        emitModeOsd(QStringLiteral("mode"), m_mode, m_quickCool);
+    }
+
+    const QByteArray modeUtf8 = ffiMode.toUtf8();
     dispatchOptimisticWrite(
         QStringLiteral("mode"),
-        "set-mode " + mode,
+        QString("set-mode %1").arg(ffiMode),
         [this, prevMode]() {
             m_mode = prevMode;
             emit modeStateChanged();
@@ -1565,6 +1638,47 @@ void BackendBridge::setPerformanceMode(const QString &mode)
             return m_worker->api.set_mode(h, modeUtf8.constData(), cerr);
         },
         true);
+}
+
+bool BackendBridge::reconcileModeForPowerState(bool acOnline,
+                                               bool chargeMode,
+                                               bool powerTransition,
+                                               bool chargeTransition,
+                                               bool allowOsd)
+{
+    if (m_isScreenshotMode || m_inflightWrites > 0 || m_officialAppRunning) {
+        return false;
+    }
+    if (chargeMode) {
+        if (!powerTransition && !chargeTransition && isAcPerformanceMode(m_mode)) {
+            m_lastAcMode = m_mode;
+        }
+        if (powerTransition || chargeTransition || isBatteryPerformanceMode(m_mode)) {
+            const QString target = isAcPerformanceMode(m_lastAcMode)
+                ? m_lastAcMode
+                : QStringLiteral("Balanced");
+            if (m_mode != target) {
+                applyPerformanceModeInternal(target, allowOsd);
+                return true;
+            }
+        }
+    } else if (acOnline) {
+        // External PD / low-power adapter: EC restricts BRAM[96] to 4/5 while OS reports AC online.
+        if (powerTransition || chargeTransition || isAcPerformanceMode(m_mode)) {
+            if (m_mode != QLatin1String("BalancedBattery")) {
+                applyPerformanceModeInternal(QStringLiteral("balanced"), allowOsd);
+                return true;
+            }
+        }
+    } else {
+        if (powerTransition || isAcPerformanceMode(m_mode)) {
+            if (m_mode != QLatin1String("QuietBattery")) {
+                applyPerformanceModeInternal(QStringLiteral("quiet"), allowOsd);
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 void BackendBridge::setPowerLimits(int spl, int sppt, int fppt, int tjmax, bool tjmaxEnabled)
@@ -2064,6 +2178,9 @@ void BackendBridge::parseTelemetry(const QByteArray &output)
     const QJsonObject cpu = tel.value("cpu_telemetry").toObject();
     const QJsonObject gpu = tel.value("gpu_telemetry").toObject();
 
+    const bool prevPowerKnown = m_hasPowerState;
+    const bool prevAc = m_acOnline;
+    const bool prevCharge = m_chargeMode;
     const QString prevMode = m_mode;
     m_mode = tel.value("performance_mode").toString();
     m_quickCool = tel.value("quick_cool").toBool();
@@ -2075,6 +2192,10 @@ void BackendBridge::parseTelemetry(const QByteArray &output)
     if (fan.value("gpu_max_rpm").toInt() > 0) m_gpuFanMax = fan.value("gpu_max_rpm").toInt();
     m_batteryPercent = power.value("battery_percent").toInt();
     m_acOnline = power.value("ac_online").toBool();
+    m_chargeMode = power.value("charge_mode").toBool(m_acOnline);
+    m_hasPowerState = true;
+    const bool powerTransition = prevPowerKnown && (m_acOnline != prevAc);
+    const bool chargeTransition = prevPowerKnown && (m_chargeMode != prevCharge);
     applyCpuTelemetry(cpu);
     applyGpuTelemetry(gpu);
     pushTempHistory(m_cpuTemperature, m_gpuTemperature);
@@ -2083,7 +2204,9 @@ void BackendBridge::parseTelemetry(const QByteArray &output)
     emit powerStateChanged();
     emit gpuIdentityChanged();
     emit telemetryChanged();
-    if (!prevMode.isEmpty() && m_mode != prevMode) {
+    const bool autoSwitched = reconcileModeForPowerState(
+        m_acOnline, m_chargeMode, powerTransition, chargeTransition, m_ready);
+    if (!autoSwitched && !prevMode.isEmpty() && m_mode != prevMode) {
         // Switching modes changes EC fan table, RPM ceilings, and custom-mode state
         refresh();
     }
@@ -2113,6 +2236,9 @@ void BackendBridge::parseStatus(const QByteArray &output, bool pushHistory, bool
     const QJsonObject cpu = status.value("cpu_telemetry").toObject();
     const QJsonObject gpu = status.value("gpu_telemetry").toObject();
 
+    const bool prevPowerKnown = m_hasPowerState;
+    const bool prevAc = m_acOnline;
+    const bool prevCharge = m_chargeMode;
     m_mode = status.value("performance_mode").toString();
     m_quickCool = status.value("quick_cool").toBool();
     m_cpuTemperature = thermal.value("cpu_temperature").toInt();
@@ -2123,6 +2249,10 @@ void BackendBridge::parseStatus(const QByteArray &output, bool pushHistory, bool
     m_gpuFanMax = fan.value("gpu_max_rpm").toInt();
     m_batteryPercent = power.value("battery_percent").toInt();
     m_acOnline = power.value("ac_online").toBool();
+    m_chargeMode = power.value("charge_mode").toBool(m_acOnline);
+    m_hasPowerState = true;
+    const bool powerTransition = prevPowerKnown && (m_acOnline != prevAc);
+    const bool chargeTransition = prevPowerKnown && (m_chargeMode != prevCharge);
     applyCpuTelemetry(cpu);
     applyGpuTelemetry(gpu);
     if (pushHistory) {
@@ -2189,6 +2319,8 @@ void BackendBridge::parseStatus(const QByteArray &output, bool pushHistory, bool
     emit gpuIdentityChanged();
     emit telemetryChanged();
     emit settingsChanged();
+    reconcileModeForPowerState(
+        m_acOnline, m_chargeMode, powerTransition, chargeTransition, prevPowerKnown);
 }
 
 #include "backendbridge.moc"
