@@ -14,20 +14,9 @@ Build-Depends:
 Standards-Version: 4.7.0
 Rules-Requires-Root: no
 
-Package: xptera-wmi-dkms
-Architecture: all
-Section: kernel
-Depends: ${misc:Depends}
-Recommends: linux-headers-generic | linux-headers-amd64
-Description: X-Ptera ACPI WMI / EC kernel driver for Mechrevo YiLong 16X (DKMS)
- Kernel module (xptera_wmi) for Mechrevo YiLong 16X BYD ACPI WMI interface.
- Exposes standard Linux platform_profile, hwmon sensors, firmware WMI hotkeys,
- and EC sysfs attributes with non-root udev access rules.
-
 Package: x-ptera
 Architecture: amd64
 Depends:
- xptera-wmi-dkms (= ${source:Version}),
  ${shlibs:Depends},
  ${misc:Depends},
  qml6-module-qtquick,
@@ -36,8 +25,15 @@ Depends:
  qml6-module-qtquick-shapes,
  qml6-module-qtquick-templates,
  qml6-module-qtquick-window
-Description: X-Ptera — Hardware Control Center for Mechrevo YiLong 16X
- Cross-platform native hardware control center (Rust FFI + Qt 6 MD3 GUI) for
- Mechrevo YiLong 16X supporting performance modes, 10-step custom fan curves,
- CPU power/TjMax limits, BYD N16 RGB keyboard lighting via hidraw, NVIDIA NVML
- telemetry, MUX switching, battery health, and minimalist status OSD overlays.
+Recommends:
+ linux-headers-generic | linux-headers-amd64,
+ mokutil
+Conflicts: xptera-wmi-dkms
+Replaces: xptera-wmi-dkms
+Description: X-Ptera — Hardware Control Center & DKMS WMI Driver for Mechrevo YiLong 16X
+ All-in-one native hardware control center (Rust FFI + Qt 6 MD3 GUI) and
+ ACPI WMI / EC DKMS kernel driver (xptera_wmi) for Mechrevo YiLong 16X.
+ Supports performance modes, platform_profile & hwmon integration, 10-step
+ custom fan curves, CPU power/TjMax limits, BYD N16 RGB keyboard lighting via
+ hidraw, NVIDIA NVML telemetry, MUX switching, battery health, minimalist OSD
+ overlays, non-root udev access rules, and automatic Secure Boot MOK enrollment.

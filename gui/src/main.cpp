@@ -485,6 +485,9 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("HasThemeOverride", hasThemeOverride);
     engine.rootContext()->setContextProperty("InitialLight", initialLight);
     engine.rootContext()->setContextProperty("IsScreenshotMode", !screenshotPath.isEmpty());
+    engine.rootContext()->setContextProperty(
+        "IsWaylandSession",
+        app.platformName().startsWith(QStringLiteral("wayland"), Qt::CaseInsensitive));
     engine.rootContext()->setContextProperty("StartInTray", startInTray);
     engine.rootContext()->setContextProperty("TestOpenMuxDialog", testDialog);
     engine.rootContext()->setContextProperty("TestSplash", testSplash);

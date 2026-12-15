@@ -155,7 +155,7 @@ Controls.ApplicationWindow {
             backgroundTrimTimer.restart()
         }
     }
-    onVisibilityChanged: {
+    onVisibilityChanged: function(visibility) {
         if (visible && visibility !== Window.Minimized) {
             backgroundTrimTimer.stop()
             if (pageHost) pageHost.ensureCurrentPageLoaded()
@@ -180,6 +180,7 @@ Controls.ApplicationWindow {
         active: false
         sourceComponent: Component {
             ModeOsdWindow {
+                hostWindow: root
                 onDismissed: modeOsdLoader.active = false
             }
         }

@@ -61,6 +61,7 @@ struct RawTelemetry {
     mode_code: u8,
     quick_cool: bool,
     dgpu_online: bool,
+    charge_mode: Option<bool>,
 }
 
 impl LinuxBackend {
@@ -131,7 +132,19 @@ impl LinuxBackend {
             mode_code: parse_u8(parts[6])?,
             quick_cool: parts[7] == "1",
             dgpu_online: parts[8] == "1",
+            charge_mode: parts.get(9).map(|v| *v == "1"),
         })
+    }
+
+    fn resolve_power_state(&self, ec_charge_mode: Option<bool>) -> PowerState {
+        let mut power = sysfs::read_linux_power_state();
+        if let Some(charge_mode) = ec_charge_mode {
+            power.charge_mode = charge_mode;
+            if charge_mode {
+                power.ac_online = true;
+            }
+        }
+        power
     }
 }
 
@@ -188,7 +201,8 @@ impl Backend for LinuxBackend {
     }
 
     fn power_state(&self) -> CoreResult<PowerState> {
-        Ok(sysfs::read_linux_power_state())
+        let ec_charge_mode = self.read_raw_telemetry().ok().and_then(|t| t.charge_mode);
+        Ok(self.resolve_power_state(ec_charge_mode))
     }
 
     fn thermal_state(&self) -> CoreResult<ThermalState> {
@@ -218,8 +232,11 @@ impl Backend for LinuxBackend {
     }
 
     fn set_performance_mode(&self, mode: PerformanceMode) -> CoreResult<()> {
-        let ac_online = sysfs::read_linux_power_state().ac_online;
-        let safe_mode = mode.safe_request(ac_online);
+        let charge_mode = self
+            .power_state()
+            .map(|p| p.charge_mode)
+            .unwrap_or_else(|_| sysfs::read_linux_power_state().ac_online);
+        let safe_mode = mode.safe_request(charge_mode);
         sysfs::write_attr(&self.wmi_dir, "performance_mode", &safe_mode.code().to_string())?;
 
         // Keep desktop power-profiles-daemon & amd-pmf synchronized on preset modes (best-effort)
@@ -570,7 +587,7 @@ impl Backend for LinuxBackend {
                 cpu_max_rpm: t.cpu_max_rpm,
                 gpu_max_rpm: t.gpu_max_rpm,
             },
-            power_state: sysfs::read_linux_power_state(),
+            power_state: self.resolve_power_state(t.charge_mode),
             performance_mode,
             quick_cool: t.quick_cool,
             cpu_telemetry,
@@ -604,7 +621,7 @@ impl Backend for LinuxBackend {
             performance_mode,
             power_limits: self.power_limits()?,
             battery_health: self.battery_health()?,
-            power_state: sysfs::read_linux_power_state(),
+            power_state: self.resolve_power_state(t.charge_mode),
             quick_cool: t.quick_cool,
             light_state: self.light_state().unwrap_or_default(),
             usb_charging: self.usb_charging().unwrap_or(false),

@@ -90,10 +90,10 @@ cpack --config build\CPackConfig.cmake -G WIX -B dist
 ```bash
 sudo apt build-dep .
 dpkg-buildpackage -us -uc -b
-sudo apt install ../xptera-wmi-dkms_*.deb ../x-ptera_*.deb
+sudo apt install ../x-ptera_*.deb
 ```
 
-> 若系统开启了 Secure Boot，DKMS 安装内核模块后会提示完成 MOK 密钥导入并重启一次即可生效；未开启 Secure Boot 时首次安装后可执行 `sudo modprobe xptera_wmi` 或重启一次即可立即启用（后续开机自动加载）。
+> 单一 `.deb` 包已内置 `xptera_wmi` DKMS 内核驱动与 `udev` 权限规则。若系统开启了 Secure Boot，安装过程中会自动拉起 MOK 密钥注册引导，按提示设置一次性密码并重启完成 `Enroll MOK` 即可永久生效；未开启 Secure Boot 时安装完成会自动加载驱动，无需重启。
 
 安装完成后即可从应用菜单启动 **X-Ptera**，或在终端直接运行 `XPtera` / `xptera-cli`。
 

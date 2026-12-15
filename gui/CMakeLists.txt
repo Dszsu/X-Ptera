@@ -52,6 +52,7 @@ qt_add_executable(XPtera WIN32 MACOSX_BUNDLE
 qt_add_qml_module(XPtera
     URI XPtera
     VERSION 1.0
+    OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/qml/XPtera"
     QML_FILES
         qml/Main.qml
         qml/ModeOsdWindow.qml

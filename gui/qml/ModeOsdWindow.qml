@@ -19,9 +19,13 @@ Window {
          | Qt.WindowDoesNotAcceptFocus
          | Qt.WindowTransparentForInput
 
+    property Window hostWindow: null
     property string osdKind: "mode"
     property string osdMode: "Balanced"
     property bool osdQuickCool: false
+    readonly property bool useWaylandBottomLayout:
+        (typeof IsWaylandSession !== "undefined" && IsWaylandSession)
+        && !(typeof IsScreenshotMode !== "undefined" && IsScreenshotMode)
 
     signal dismissed()
 
@@ -50,6 +54,24 @@ Window {
             : (Screen.height > 0 ? Screen.height : 1080)
         var vx = Screen.virtualX || 0
         var vy = Screen.virtualY || 0
+        osdWin.width = 136
+        if (osdWin.useWaylandBottomLayout) {
+            // Wayland compositors (e.g. GNOME Mutter) ignore client x/y and do not support
+            // always-on-top for orphan xdg_toplevel windows. Attach transientParent to the
+            // visible main window so the compositor guarantees the OSD stacks above it,
+            // and use a transparent click-through column so the tile anchors near the bottom.
+            var attachToHost = osdWin.hostWindow
+                && osdWin.hostWindow.visible
+                && osdWin.hostWindow.visibility !== Window.Minimized
+            osdWin.transientParent = attachToHost ? osdWin.hostWindow : null
+            var maxColHeight = Math.max(240, sh - 96)
+            osdWin.height = attachToHost
+                ? Math.max(240, Math.min(maxColHeight, osdWin.hostWindow.height))
+                : maxColHeight
+        } else {
+            osdWin.transientParent = null
+            osdWin.height = 136
+        }
         osdWin.x = Math.round(vx + (sw - osdWin.width) / 2)
         osdWin.y = Math.round(vy + sh - osdWin.height - 96)
     }
@@ -77,8 +99,10 @@ Window {
             tile.opacity = 0.0
             tile.scale = 0.90
             osdWin.visible = true
+            osdWin.raise()
             fadeInAnim.restart()
         } else {
+            osdWin.raise()
             tile.opacity = 1.0
             pulseAnim.restart()
         }
@@ -145,7 +169,12 @@ Window {
 
     Rectangle {
         id: tile
-        anchors.centerIn: parent
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.verticalCenter: osdWin.useWaylandBottomLayout ? undefined : parent.verticalCenter
+        anchors.bottom: osdWin.useWaylandBottomLayout ? parent.bottom : undefined
+        anchors.bottomMargin: osdWin.useWaylandBottomLayout
+            ? Math.min(60, Math.max(0, osdWin.height - height))
+            : 0
         width: 132
         height: 132
         radius: 18

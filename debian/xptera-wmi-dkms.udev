@@ -1,3 +1,0 @@
-# X-Ptera (Mechrevo YiLong 16X / BYD Platform) non-root hardware access rules
-SUBSYSTEM=="hidraw", ENV{ID_USB_VENDOR_ID}=="340e", ENV{ID_USB_MODEL_ID}=="8002", ENV{ID_USB_INTERFACE_NUM}=="01", MODE="0660", TAG+="uaccess"
-ACTION=="add|bind|change", SUBSYSTEM=="wmi", DRIVER=="xptera-wmi", ENV{WMI_GUID}=="3161C7C3-489F-4074-82AE-538101CCE1C2", RUN+="/bin/sh -c 'chmod 0666 /sys%p/performance_mode /sys%p/quick_cool /sys%p/power_limits /sys%p/battery_health /sys%p/usb_charging /sys%p/auto_power_on /sys%p/gpu_mode /sys%p/fan_sensitivity /sys%p/ec_sleep /sys%p/fan_curve 2>/dev/null || true'"

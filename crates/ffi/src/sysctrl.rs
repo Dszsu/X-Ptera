@@ -502,7 +502,90 @@ mod imp {
 #[cfg(target_os = "linux")]
 mod imp {
     use std::fs;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::sync::{Mutex, OnceLock};
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct CachedUsbCam {
+        path: PathBuf,
+        vid: String,
+        pid: String,
+    }
+
+    static UVC_CACHE: OnceLock<Mutex<Vec<CachedUsbCam>>> = OnceLock::new();
+
+    fn uvc_cache() -> &'static Mutex<Vec<CachedUsbCam>> {
+        UVC_CACHE.get_or_init(|| Mutex::new(load_uvc_cache_file()))
+    }
+
+    fn uvc_cache_file() -> Option<PathBuf> {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+            if !xdg.is_empty() {
+                return Some(PathBuf::from(xdg).join("xptera").join("uvc_usb_devices.txt"));
+            }
+        }
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|h| h.join(".config").join("xptera").join("uvc_usb_devices.txt"))
+    }
+
+    fn read_trimmed(path: &Path) -> Option<String> {
+        let s = fs::read_to_string(path).ok()?;
+        let t = s.trim();
+        if t.is_empty() { None } else { Some(t.to_string()) }
+    }
+
+    fn load_uvc_cache_file() -> Vec<CachedUsbCam> {
+        let Some(file) = uvc_cache_file() else {
+            return Vec::new();
+        };
+        let Ok(content) = fs::read_to_string(file) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for line in content.lines() {
+            let mut parts = line.split('\t');
+            let (Some(p), Some(vid), Some(pid)) = (parts.next(), parts.next(), parts.next()) else {
+                continue;
+            };
+            if !p.is_empty() && !vid.is_empty() && !pid.is_empty() {
+                out.push(CachedUsbCam {
+                    path: PathBuf::from(p),
+                    vid: vid.to_string(),
+                    pid: pid.to_string(),
+                });
+            }
+        }
+        out
+    }
+
+    fn save_uvc_cache_file(entries: &[CachedUsbCam]) {
+        let Some(file) = uvc_cache_file() else {
+            return;
+        };
+        if let Some(parent) = file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let mut text = String::new();
+        for e in entries {
+            text.push_str(&format!("{}\t{}\t{}\n", e.path.display(), e.vid, e.pid));
+        }
+        let _ = fs::write(file, text);
+    }
+
+    fn cached_entry_still_valid(entry: &CachedUsbCam) -> bool {
+        if !entry.path.join("authorized").exists() {
+            return false;
+        }
+        let Some(vid) = read_trimmed(&entry.path.join("idVendor")) else {
+            return false;
+        };
+        let Some(pid) = read_trimmed(&entry.path.join("idProduct")) else {
+            return false;
+        };
+        vid.eq_ignore_ascii_case(&entry.vid) && pid.eq_ignore_ascii_case(&entry.pid)
+    }
 
     pub fn get_bluetooth() -> i32 {
         if let Ok(out) = Command::new("bluetoothctl").arg("show").output() {
@@ -608,28 +691,82 @@ mod imp {
         -1
     }
 
-    fn find_uvc_usb_devices() -> Vec<std::path::PathBuf> {
+    fn find_uvc_usb_devices() -> Vec<PathBuf> {
         let mut devices = Vec::new();
-        let Ok(entries) = fs::read_dir("/sys/bus/usb/devices") else {
-            return devices;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(cls) = fs::read_to_string(path.join("bInterfaceClass")) else {
-                continue;
-            };
-            if cls.trim().eq_ignore_ascii_case("0e") {
-                // Interface dir like `1-5:1.0` -> parent USB device `1-5`
-                let name = entry.file_name();
-                let s = name.to_string_lossy();
-                if let Some((dev_id, _)) = s.split_once(':') {
-                    let dev_path = std::path::PathBuf::from("/sys/bus/usb/devices").join(dev_id);
-                    if dev_path.join("authorized").exists() && !devices.contains(&dev_path) {
-                        devices.push(dev_path);
+        let mut newly_found = Vec::new();
+
+        // 1. Scan active UVC video interfaces (`bInterfaceClass == 0e`).
+        if let Ok(entries) = fs::read_dir("/sys/bus/usb/devices") {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(cls) = fs::read_to_string(path.join("bInterfaceClass")) else {
+                    continue;
+                };
+                if cls.trim().eq_ignore_ascii_case("0e") {
+                    // Interface dir like `1-1:1.0` -> parent USB device `1-1`
+                    let name = entry.file_name();
+                    let s = name.to_string_lossy();
+                    if let Some((dev_id, _)) = s.split_once(':') {
+                        let dev_path = PathBuf::from("/sys/bus/usb/devices").join(dev_id);
+                        if dev_path.join("authorized").exists() && !devices.contains(&dev_path) {
+                            devices.push(dev_path.clone());
+                            if let (Some(vid), Some(pid)) = (
+                                read_trimmed(&dev_path.join("idVendor")),
+                                read_trimmed(&dev_path.join("idProduct")),
+                            ) {
+                                newly_found.push(CachedUsbCam {
+                                    path: dev_path,
+                                    vid,
+                                    pid,
+                                });
+                            }
+                        }
                     }
                 }
             }
         }
+
+        // 2. Merge with cached UVC devices so disabled cameras (`authorized == 0`, whose
+        //    interface dirs are removed by the kernel) can still be queried and re-enabled.
+        if let Ok(mut cache) = uvc_cache().lock() {
+            let mut changed = false;
+            for item in newly_found {
+                if !cache.contains(&item) {
+                    cache.push(item);
+                    changed = true;
+                }
+            }
+            for item in cache.iter() {
+                if cached_entry_still_valid(item) && !devices.contains(&item.path) {
+                    devices.push(item.path.clone());
+                }
+            }
+            if changed {
+                save_uvc_cache_file(&cache);
+            }
+        }
+
+        // 3. Cold-start fallback if camera was already de-authorized before cache existed.
+        if devices.is_empty() {
+            if let Ok(entries) = fs::read_dir("/sys/bus/usb/devices") {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.file_name().is_some_and(|n| n.to_string_lossy().contains(':')) {
+                        continue;
+                    }
+                    if read_trimmed(&path.join("authorized")).as_deref() != Some("0") {
+                        continue;
+                    }
+                    let prod = read_trimmed(&path.join("product"))
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    if prod.contains("webcam") || prod.contains("camera") {
+                        devices.push(path);
+                    }
+                }
+            }
+        }
+
         devices
     }
 
@@ -643,7 +780,7 @@ mod imp {
             });
             return if any_auth { 1 } else { 0 };
         }
-        if std::path::Path::new("/dev/video0").exists() {
+        if Path::new("/dev/video0").exists() {
             1
         } else {
             -1
@@ -704,16 +841,59 @@ mod imp {
         -1
     }
 
+    fn find_xptera_toggle_numlock_path() -> Option<PathBuf> {
+        if let Ok(override_dir) = std::env::var("XPTERA_SYSFS") {
+            let p = PathBuf::from(override_dir).join("toggle_numlock");
+            if p.exists() {
+                return Some(p);
+            }
+        }
+        const GUID_LOWER: &str = "3161c7c3-489f-4074-82ae-538101cce1c2";
+        for base in ["/sys/bus/wmi/drivers/xptera-wmi", "/sys/bus/wmi/devices"] {
+            if let Ok(entries) = fs::read_dir(base) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                    if name.starts_with(GUID_LOWER) {
+                        let p = entry.path().join("toggle_numlock");
+                        if p.exists() {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
     pub fn set_numlock(enabled: bool) -> i32 {
         let cur = get_numlock();
         if cur < 0 {
             return -1;
         }
-        if (cur == 1) == enabled {
+        let target = i32::from(enabled);
+        if cur == target {
             return 0;
         }
+        if let Some(toggle_path) = find_xptera_toggle_numlock_path() {
+            if fs::write(&toggle_path, "1").is_ok() {
+                for _ in 0..15 {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                    if get_numlock() == target {
+                        return 0;
+                    }
+                }
+            }
+        }
         if let Ok(st) = Command::new("xdotool").args(["key", "Num_Lock"]).status() {
-            if st.success() {
+            if st.success() && get_numlock() == target {
+                return 0;
+            }
+        }
+        if let Ok(st) = Command::new("ydotool")
+            .args(["key", "69:1", "69:0"])
+            .status()
+        {
+            if st.success() && get_numlock() == target {
                 return 0;
             }
         }

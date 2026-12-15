@@ -12,6 +12,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QStandardPaths>
@@ -20,6 +21,7 @@
 #include <QtEndian>
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <set>
 #include <vector>
 
@@ -313,7 +315,17 @@ QString win32DetectBiosSerial()
 
 bool isStandardSrgbName(const QString &fileName)
 {
-    return fileName.compare(QLatin1String("sRGB Color Space Profile.icm"), Qt::CaseInsensitive) == 0;
+    if (fileName.compare(QLatin1String("sRGB Color Space Profile.icm"), Qt::CaseInsensitive) == 0
+        || fileName.compare(QLatin1String("sRGB.icc"), Qt::CaseInsensitive) == 0) {
+        return true;
+    }
+#ifdef Q_OS_LINUX
+    if (fileName.startsWith(QLatin1String("edid-"), Qt::CaseInsensitive)
+        && fileName.endsWith(QLatin1String(".icc"), Qt::CaseInsensitive)) {
+        return true;
+    }
+#endif
+    return false;
 }
 
 bool isMonitorRgbIccBytes(const QByteArray &data)
@@ -429,12 +441,40 @@ QString detectBiosSerial()
 #ifdef Q_OS_WINDOWS
     return win32DetectBiosSerial();
 #elif defined(Q_OS_LINUX)
-    for (const char *p : {"/sys/class/dmi/id/product_serial", "/sys/class/dmi/id/board_serial"}) {
-        QFile f(QString::fromLatin1(p));
+    auto readSerialFile = [](const QString &path) -> QString {
+        QFile f(path);
         if (f.open(QIODevice::ReadOnly)) {
             const QString s = QString::fromLatin1(f.readAll()).trimmed();
             if (!s.isEmpty() && s.compare(QLatin1String("None"), Qt::CaseInsensitive) != 0) {
                 return s;
+            }
+        }
+        return {};
+    };
+    for (const char *p : {"/sys/class/dmi/id/product_serial", "/sys/class/dmi/id/board_serial"}) {
+        const QString s = readSerialFile(QString::fromLatin1(p));
+        if (!s.isEmpty()) {
+            return s;
+        }
+    }
+    const QString envDir = QString::fromUtf8(qgetenv("XPTERA_SYSFS"));
+    if (!envDir.isEmpty()) {
+        const QString s = readSerialFile(envDir + QStringLiteral("/bios_serial"));
+        if (!s.isEmpty()) {
+            return s;
+        }
+    }
+    for (const char *base : {"/sys/bus/wmi/drivers/xptera-wmi", "/sys/bus/wmi/devices"}) {
+        const QDir d(QString::fromLatin1(base));
+        if (!d.exists()) {
+            continue;
+        }
+        for (const QString &entry : d.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            if (entry.toLower().startsWith(QLatin1String("3161c7c3-489f-4074-82ae-538101cce1c2"))) {
+                const QString s = readSerialFile(d.filePath(entry + QStringLiteral("/bios_serial")));
+                if (!s.isEmpty()) {
+                    return s;
+                }
             }
         }
     }
@@ -483,6 +523,422 @@ int factoryMatchRank(const QString &fileName, const QString &biosSerial)
     }
     return 99;
 }
+
+#ifdef Q_OS_LINUX
+struct LinuxLogicalMonitor {
+    int x = 0;
+    int y = 0;
+    QString scale = QStringLiteral("1");
+    QString transform = QStringLiteral("normal");
+    bool primary = false;
+    QStringList connectors;
+};
+
+struct LinuxGdctlState {
+    bool valid = false;
+    QString primaryConnector;
+    QString currentResolution;
+    bool currentHasVrr = false;
+    int currentHz = 0;
+    std::map<QString, QString> currentModeByConnector;
+    std::map<int, QString> modeIdByHz;
+    std::vector<LinuxLogicalMonitor> logicalMonitors;
+};
+
+bool runCommandWithCLocale(const QString &program, const QStringList &args, QString &stdoutOut, int timeoutMs = 1500)
+{
+    QProcess proc;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+    proc.setProcessEnvironment(env);
+    proc.start(program, args);
+    if (!proc.waitForFinished(timeoutMs) || proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
+        return false;
+    }
+    stdoutOut = QString::fromUtf8(proc.readAllStandardOutput());
+    return true;
+}
+
+LinuxGdctlState queryGdctlState()
+{
+    LinuxGdctlState st;
+    QString showOut;
+    if (!runCommandWithCLocale(QStringLiteral("gdctl"), {QStringLiteral("show")}, showOut)) {
+        return st;
+    }
+
+    const QRegularExpression reMonHeader(QStringLiteral("Monitor\\s+([^\\s(]+)"));
+    const QRegularExpression reModeId(QStringLiteral("(\\d+x\\d+)@(\\d+(?:\\.\\d+)?)(\\+vrr)?"));
+    const QRegularExpression rePos(QStringLiteral("Position:\\s*\\((-?\\d+),\\s*(-?\\d+)\\)"));
+    const QRegularExpression reScale(QStringLiteral("Scale:\\s*([0-9.]+)"));
+    const QRegularExpression reTransform(QStringLiteral("Transform:\\s*([a-z0-9-]+)"));
+    const QRegularExpression reLogicalMonItem(QStringLiteral("(?:├|└)──([^\\s(]+)"));
+
+    enum Section { None, Monitors, Logical };
+    Section sec = None;
+    QString curConn;
+    bool expectingCurrentMode = false;
+    bool inLogicalMonitorsList = false;
+
+    for (const QString &rawLine : showOut.split('\n')) {
+        const QString line = rawLine.trimmed();
+        if (line == QLatin1String("Monitors:")) {
+            sec = Monitors;
+            continue;
+        }
+        if (line == QLatin1String("Logical monitors:")) {
+            sec = Logical;
+            inLogicalMonitorsList = false;
+            continue;
+        }
+
+        if (sec == Monitors) {
+            const auto mh = reMonHeader.match(line);
+            if (mh.hasMatch()) {
+                curConn = mh.captured(1);
+                expectingCurrentMode = false;
+                continue;
+            }
+            if (line.contains(QLatin1String("Current mode"))) {
+                expectingCurrentMode = true;
+                continue;
+            }
+            if (expectingCurrentMode && !curConn.isEmpty()) {
+                const auto mm = reModeId.match(line);
+                if (mm.hasMatch()) {
+                    st.currentModeByConnector[curConn] = mm.captured(0);
+                    expectingCurrentMode = false;
+                }
+            }
+        } else if (sec == Logical) {
+            if (line.contains(QLatin1String("Logical monitor #"))) {
+                st.logicalMonitors.push_back(LinuxLogicalMonitor{});
+                inLogicalMonitorsList = false;
+                continue;
+            }
+            if (st.logicalMonitors.empty()) {
+                continue;
+            }
+            auto &lm = st.logicalMonitors.back();
+            if (line.contains(QLatin1String("Monitors:"))) {
+                inLogicalMonitorsList = true;
+                continue;
+            }
+            if (inLogicalMonitorsList) {
+                const auto im = reLogicalMonItem.match(line);
+                if (im.hasMatch()) {
+                    lm.connectors.append(im.captured(1));
+                }
+                continue;
+            }
+            const auto pm = rePos.match(line);
+            if (pm.hasMatch()) {
+                lm.x = pm.captured(1).toInt();
+                lm.y = pm.captured(2).toInt();
+                continue;
+            }
+            const auto sm = reScale.match(line);
+            if (sm.hasMatch()) {
+                lm.scale = sm.captured(1);
+                continue;
+            }
+            const auto tm = reTransform.match(line);
+            if (tm.hasMatch()) {
+                lm.transform = tm.captured(1);
+                continue;
+            }
+            if (line.contains(QLatin1String("Primary: yes"))) {
+                lm.primary = true;
+            }
+        }
+    }
+
+    for (const auto &lm : st.logicalMonitors) {
+        if (lm.primary && !lm.connectors.isEmpty()) {
+            st.primaryConnector = lm.connectors.first();
+            break;
+        }
+    }
+    if (st.primaryConnector.isEmpty() && !st.currentModeByConnector.empty()) {
+        st.primaryConnector = st.currentModeByConnector.begin()->first;
+    }
+    if (st.primaryConnector.isEmpty()) {
+        return st;
+    }
+
+    const auto itCur = st.currentModeByConnector.find(st.primaryConnector);
+    if (itCur != st.currentModeByConnector.end()) {
+        const auto mm = reModeId.match(itCur->second);
+        if (mm.hasMatch()) {
+            st.currentResolution = mm.captured(1);
+            st.currentHz = static_cast<int>(std::lround(mm.captured(2).toDouble()));
+            st.currentHasVrr = !mm.captured(3).isEmpty();
+        }
+    }
+
+    QString modesOut;
+    if (!runCommandWithCLocale(QStringLiteral("gdctl"), {QStringLiteral("show"), QStringLiteral("-m")}, modesOut)) {
+        return st;
+    }
+
+    bool inPrimaryMon = false;
+    bool inModesList = false;
+    for (const QString &rawLine : modesOut.split('\n')) {
+        const QString line = rawLine.trimmed();
+        if (line == QLatin1String("Logical monitors:")) {
+            break;
+        }
+        const auto mh = reMonHeader.match(line);
+        if (mh.hasMatch()) {
+            inPrimaryMon = (mh.captured(1) == st.primaryConnector);
+            inModesList = false;
+            continue;
+        }
+        if (!inPrimaryMon) {
+            continue;
+        }
+        if (line.contains(QLatin1String("Modes ("))) {
+            inModesList = true;
+            continue;
+        }
+        if (line.contains(QLatin1String("Preferences"))) {
+            inModesList = false;
+            continue;
+        }
+        if (inModesList) {
+            const auto mm = reModeId.match(line);
+            if (mm.hasMatch()) {
+                const QString res = mm.captured(1);
+                const int hz = static_cast<int>(std::lround(mm.captured(2).toDouble()));
+                const bool hasVrr = !mm.captured(3).isEmpty();
+                if (!st.currentResolution.isEmpty() && res != st.currentResolution) {
+                    continue;
+                }
+                if (hz >= 30) {
+                    const auto existing = st.modeIdByHz.find(hz);
+                    if (existing == st.modeIdByHz.end() || hasVrr == st.currentHasVrr) {
+                        st.modeIdByHz[hz] = mm.captured(0);
+                    }
+                }
+            }
+        }
+    }
+
+    st.valid = !st.modeIdByHz.empty() && st.currentHz > 0;
+    return st;
+}
+
+bool applyGdctlRefreshRate(int targetHz)
+{
+    const LinuxGdctlState st = queryGdctlState();
+    if (!st.valid) {
+        return false;
+    }
+    const auto itMode = st.modeIdByHz.find(targetHz);
+    if (itMode == st.modeIdByHz.end()) {
+        return false;
+    }
+
+    QStringList args{QStringLiteral("set")};
+    for (const auto &lm : st.logicalMonitors) {
+        if (lm.connectors.isEmpty()) {
+            continue;
+        }
+        args << QStringLiteral("-L")
+             << QStringLiteral("-x") << QString::number(lm.x)
+             << QStringLiteral("-y") << QString::number(lm.y)
+             << QStringLiteral("-s") << lm.scale
+             << QStringLiteral("-t") << lm.transform;
+        if (lm.primary) {
+            args << QStringLiteral("-p");
+        }
+        for (const QString &conn : lm.connectors) {
+            args << QStringLiteral("-M") << conn;
+            if (conn == st.primaryConnector) {
+                args << QStringLiteral("-m") << itMode->second;
+            } else {
+                const auto curIt = st.currentModeByConnector.find(conn);
+                if (curIt != st.currentModeByConnector.end() && !curIt->second.isEmpty()) {
+                    args << QStringLiteral("-m") << curIt->second;
+                }
+            }
+        }
+    }
+    if (args.size() <= 1) {
+        return false;
+    }
+
+    QString ignored;
+    return runCommandWithCLocale(QStringLiteral("gdctl"), args, ignored, 2000);
+}
+
+QString findPrimaryColordDevicePath()
+{
+    QString out;
+    if (!runCommandWithCLocale(QStringLiteral("colormgr"), {QStringLiteral("get-devices-by-kind"), QStringLiteral("display")}, out)) {
+        return {};
+    }
+    QString firstDev;
+    QString curDev;
+    for (const QString &rawLine : out.split('\n')) {
+        const QString line = rawLine.trimmed();
+        if (line.startsWith(QLatin1String("Object Path:"))) {
+            curDev = line.mid(12).trimmed();
+            if (firstDev.isEmpty() && !curDev.isEmpty()) {
+                firstDev = curDev;
+            }
+        } else if (line.contains(QLatin1String("OutputPriority=primary")) && !curDev.isEmpty()) {
+            return curDev;
+        }
+    }
+    return firstDev;
+}
+
+QString parseColordField(const QString &text, const QLatin1String &prefix)
+{
+    for (const QString &rawLine : text.split('\n')) {
+        const QString line = rawLine.trimmed();
+        if (line.startsWith(prefix)) {
+            return line.mid(prefix.size()).trimmed();
+        }
+    }
+    return {};
+}
+
+QString findColordProfileObjectPath(const QString &filePath)
+{
+    QString out;
+    if (runCommandWithCLocale(QStringLiteral("colormgr"), {QStringLiteral("find-profile-by-filename"), filePath}, out)) {
+        const QString p = parseColordField(out, QLatin1String("Object Path:"));
+        if (!p.isEmpty()) {
+            return p;
+        }
+    }
+
+    const QString fileName = QFileInfo(filePath).fileName();
+    const QString localCopy = QDir::homePath() + QStringLiteral("/.local/share/icc/") + fileName;
+    if (localCopy != filePath
+        && runCommandWithCLocale(QStringLiteral("colormgr"), {QStringLiteral("find-profile-by-filename"), localCopy}, out)) {
+        const QString p = parseColordField(out, QLatin1String("Object Path:"));
+        if (!p.isEmpty()) {
+            return p;
+        }
+    }
+
+    // Fallback: scan all registered colord profiles by filename match (covers renamed/copied imports).
+    if (runCommandWithCLocale(QStringLiteral("colormgr"), {QStringLiteral("get-profiles")}, out, 2500)) {
+        QString curObj;
+        for (const QString &rawLine : out.split('\n')) {
+            const QString line = rawLine.trimmed();
+            if (line.startsWith(QLatin1String("Object Path:"))) {
+                curObj = line.mid(12).trimmed();
+            } else if (line.startsWith(QLatin1String("Filename:")) && !curObj.isEmpty()) {
+                const QString fn = line.mid(9).trimmed();
+                if (fn == filePath || QFileInfo(fn).fileName().compare(fileName, Qt::CaseInsensitive) == 0) {
+                    return curObj;
+                }
+            }
+        }
+    }
+    return {};
+}
+
+QString queryLinuxColordActiveIccPath()
+{
+    const QString devPath = findPrimaryColordDevicePath();
+    if (devPath.isEmpty()) {
+        return {};
+    }
+    QString out;
+    if (!runCommandWithCLocale(QStringLiteral("colormgr"), {QStringLiteral("device-get-default-profile"), devPath}, out)) {
+        return {};
+    }
+    return parseColordField(out, QLatin1String("Filename:"));
+}
+
+bool applyLinuxColordIcc(const QString &filePath)
+{
+    const QString devPath = findPrimaryColordDevicePath();
+    if (devPath.isEmpty()) {
+        return false;
+    }
+
+    QString profPath = findColordProfileObjectPath(filePath);
+    if (profPath.isEmpty()) {
+        QString importOut;
+        if (runCommandWithCLocale(QStringLiteral("colormgr"), {QStringLiteral("import-profile"), filePath}, importOut, 2500)) {
+            profPath = parseColordField(importOut, QLatin1String("Object Path:"));
+        }
+        if (profPath.isEmpty()) {
+            profPath = findColordProfileObjectPath(filePath);
+        }
+    }
+    if (profPath.isEmpty()) {
+        return false;
+    }
+
+    QString ignored;
+    runCommandWithCLocale(QStringLiteral("colormgr"), {QStringLiteral("device-add-profile"), devPath, profPath}, ignored);
+    return runCommandWithCLocale(QStringLiteral("colormgr"), {QStringLiteral("device-make-profile-default"), devPath, profPath}, ignored);
+}
+
+bool applyLinuxColordStandard()
+{
+    const QString devPath = findPrimaryColordDevicePath();
+    if (devPath.isEmpty()) {
+        return false;
+    }
+
+    // Prefer restoring the compositor's native EDID profile for this display, falling back to standard sRGB.
+    QString targetProf;
+    QString devOut;
+    if (runCommandWithCLocale(QStringLiteral("colormgr"), {QStringLiteral("get-devices-by-kind"), QStringLiteral("display")}, devOut)) {
+        bool inDev = false;
+        QString lastProfId;
+        for (const QString &rawLine : devOut.split('\n')) {
+            const QString line = rawLine.trimmed();
+            if (line.startsWith(QLatin1String("Object Path:"))) {
+                inDev = (line.mid(12).trimmed() == devPath);
+                lastProfId.clear();
+                continue;
+            }
+            if (!inDev) {
+                continue;
+            }
+            if (line.startsWith(QLatin1String("Profile "))) {
+                const int colon = line.indexOf(':');
+                if (colon > 0) {
+                    lastProfId = line.mid(colon + 1).trimmed();
+                }
+            } else if (!lastProfId.isEmpty() && line.startsWith('/')) {
+                const QString fname = QFileInfo(line).fileName();
+                if (fname.startsWith(QLatin1String("edid-"), Qt::CaseInsensitive)
+                    && fname.endsWith(QLatin1String(".icc"), Qt::CaseInsensitive)) {
+                    targetProf = findColordProfileObjectPath(line);
+                    if (!targetProf.isEmpty()) {
+                        break;
+                    }
+                }
+                lastProfId.clear();
+            }
+        }
+    }
+
+    if (targetProf.isEmpty()) {
+        QString srgbOut;
+        if (runCommandWithCLocale(QStringLiteral("colormgr"), {QStringLiteral("get-standard-space"), QStringLiteral("srgb")}, srgbOut)) {
+            targetProf = parseColordField(srgbOut, QLatin1String("Object Path:"));
+        }
+    }
+    if (targetProf.isEmpty()) {
+        return false;
+    }
+
+    QString ignored;
+    runCommandWithCLocale(QStringLiteral("colormgr"), {QStringLiteral("device-add-profile"), devPath, targetProf}, ignored);
+    return runCommandWithCLocale(QStringLiteral("colormgr"), {QStringLiteral("device-make-profile-default"), devPath, targetProf}, ignored);
+}
+#endif
 
 } // namespace
 
@@ -632,38 +1088,46 @@ void DisplayController::refreshDisplayInfo()
         }
     }
 #elif defined(Q_OS_LINUX)
-    QProcess proc;
-    proc.start(QStringLiteral("xrandr"), {QStringLiteral("--query")});
-    if (proc.waitForFinished(1200) && proc.exitCode() == 0) {
-        const QString out = QString::fromUtf8(proc.readAllStandardOutput());
-        const QRegularExpression re(QStringLiteral("(\\d+\\.\\d+)(\\*?)"));
-        std::set<int> uniqueHz;
-        bool inPrimary = false;
-        for (const QString &line : out.split('\n')) {
-            if (line.contains(QLatin1String(" connected primary")) || (!inPrimary && line.contains(QLatin1String(" connected ")))) {
-                inPrimary = true;
-                continue;
-            }
-            if (inPrimary && !line.startsWith(' ')) {
-                break;
-            }
-            if (inPrimary && line.contains('*')) {
-                auto it = re.globalMatch(line);
-                while (it.hasNext()) {
-                    const auto m = it.next();
-                    const int hz = static_cast<int>(std::lround(m.captured(1).toDouble()));
-                    if (hz >= 30) {
-                        uniqueHz.insert(hz);
-                        if (m.captured(2) == QLatin1String("*")) {
-                            currentHz = hz;
+    const LinuxGdctlState gd = queryGdctlState();
+    if (gd.valid) {
+        currentHz = gd.currentHz;
+        for (const auto &kv : gd.modeIdByHz) {
+            rates.append(kv.first);
+        }
+    } else {
+        QProcess proc;
+        proc.start(QStringLiteral("xrandr"), {QStringLiteral("--query")});
+        if (proc.waitForFinished(1200) && proc.exitCode() == 0) {
+            const QString out = QString::fromUtf8(proc.readAllStandardOutput());
+            const QRegularExpression re(QStringLiteral("(\\d+\\.\\d+)(\\*?)"));
+            std::set<int> uniqueHz;
+            bool inPrimary = false;
+            for (const QString &line : out.split('\n')) {
+                if (line.contains(QLatin1String(" connected primary")) || (!inPrimary && line.contains(QLatin1String(" connected ")))) {
+                    inPrimary = true;
+                    continue;
+                }
+                if (inPrimary && !line.startsWith(' ')) {
+                    break;
+                }
+                if (inPrimary && line.contains('*')) {
+                    auto it = re.globalMatch(line);
+                    while (it.hasNext()) {
+                        const auto m = it.next();
+                        const int hz = static_cast<int>(std::lround(m.captured(1).toDouble()));
+                        if (hz >= 30) {
+                            uniqueHz.insert(hz);
+                            if (m.captured(2) == QLatin1String("*")) {
+                                currentHz = hz;
+                            }
                         }
                     }
+                    break;
                 }
-                break;
             }
-        }
-        for (int hz : uniqueHz) {
-            rates.append(hz);
+            for (int hz : uniqueHz) {
+                rates.append(hz);
+            }
         }
     }
 #endif
@@ -695,9 +1159,13 @@ void DisplayController::setRefreshRate(int hz)
         }
     }
 #elif defined(Q_OS_LINUX)
-    QProcess proc;
-    proc.start(QStringLiteral("xrandr"), {QStringLiteral("--rate"), QString::number(hz)});
-    ok = proc.waitForFinished(1500) && proc.exitCode() == 0;
+    if (applyGdctlRefreshRate(hz)) {
+        ok = true;
+    } else {
+        QProcess proc;
+        proc.start(QStringLiteral("xrandr"), {QStringLiteral("--rate"), QString::number(hz)});
+        ok = proc.waitForFinished(1500) && proc.exitCode() == 0;
+    }
 #endif
 
     if (ok) {
@@ -1045,12 +1513,21 @@ void DisplayController::queryIccProfiles()
         DeleteDC(hdc);
     }
 #elif defined(Q_OS_LINUX)
-    QSettings s;
-    const QString savedIcc = s.value(QStringLiteral("display/linuxIccPath")).toString();
-    if (!savedIcc.isEmpty() && isMonitorRgbIccFile(savedIcc)) {
-        rawCandidates.append(savedIcc);
-        nextActiveName = QFileInfo(savedIcc).fileName();
-        nextActivePath = savedIcc;
+    const QString colordActive = queryLinuxColordActiveIccPath();
+    if (!colordActive.isEmpty() && isMonitorRgbIccFile(colordActive)
+        && !isStandardSrgbName(QFileInfo(colordActive).fileName())) {
+        rawCandidates.append(colordActive);
+        nextActiveName = QFileInfo(colordActive).fileName();
+        nextActivePath = colordActive;
+    } else if (colordActive.isEmpty()) {
+        QSettings s;
+        const QString savedIcc = s.value(QStringLiteral("display/linuxIccPath")).toString();
+        if (!savedIcc.isEmpty() && isMonitorRgbIccFile(savedIcc)
+            && !isStandardSrgbName(QFileInfo(savedIcc).fileName())) {
+            rawCandidates.append(savedIcc);
+            nextActiveName = QFileInfo(savedIcc).fileName();
+            nextActivePath = savedIcc;
+        }
     }
 #endif
 
@@ -1069,6 +1546,12 @@ void DisplayController::queryIccProfiles()
             continue;
         }
         const QString fname = QFileInfo(p).fileName();
+#ifdef Q_OS_LINUX
+        if (fname.startsWith(QLatin1String("edid-"), Qt::CaseInsensitive)
+            && fname.endsWith(QLatin1String(".icc"), Qt::CaseInsensitive)) {
+            continue;
+        }
+#endif
         const bool already = std::any_of(items.begin(), items.end(), [&](const CandidateItem &it) {
             return it.name.compare(fname, Qt::CaseInsensitive) == 0;
         });
@@ -1271,12 +1754,13 @@ void DisplayController::applyStandardCalibration()
 #elif defined(Q_OS_LINUX)
     QSettings s;
     s.remove(QStringLiteral("display/linuxIccPath"));
+    const bool colordOk = applyLinuxColordStandard();
     m_originalRamp = buildIdentityRamp();
     m_hasOriginalRamp = true;
     if (!m_colorEnhanceEnabled) {
         restoreOriginalGamma();
     }
-    ok = true;
+    ok = colordOk || m_colorEnhanceSupported;
 #endif
 
     queryIccProfiles();
@@ -1380,6 +1864,7 @@ bool DisplayController::applyCalibrationFromPath(const QString &filePath, const 
 #elif defined(Q_OS_LINUX)
     QSettings s;
     s.setValue(QStringLiteral("display/linuxIccPath"), filePath);
+    const bool colordOk = applyLinuxColordIcc(filePath);
     std::array<uint16_t, 768> vcgt{};
     m_originalRamp = parseIccVcgtRamp(filePath, vcgt) ? vcgt : buildIdentityRamp();
     m_hasOriginalRamp = true;
@@ -1396,7 +1881,7 @@ bool DisplayController::applyCalibrationFromPath(const QString &filePath, const 
              QStringLiteral("%1:%2:%3").arg(chGamma(0), 0, 'f', 3).arg(chGamma(1), 0, 'f', 3).arg(chGamma(2), 0, 'f', 3),
              QStringLiteral("--brightness"), QStringLiteral("1.0")});
     }
-    ok = true;
+    ok = colordOk || m_colorEnhanceSupported;
 #endif
 
     queryIccProfiles();

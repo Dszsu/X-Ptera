@@ -64,6 +64,7 @@ fn discover_power_source() -> PowerSource {
     }
 
     // 2. Fallback to hwmon CPU power/energy sensors (e.g. `zenergy`, `amd_energy`, `zenpower`, `fam15h_power`, `k10temp`, `coretemp`).
+    let mut apu_ppt_fallback: Option<PathBuf> = None;
     if let Ok(entries) = fs::read_dir("/sys/class/hwmon") {
         for entry in entries.flatten() {
             let dir = entry.path();
@@ -71,6 +72,25 @@ fn discover_power_source() -> PowerSource {
                 continue;
             };
             let name = name_raw.trim();
+
+            // AMD Ryzen APU (e.g. Strix Point / Phoenix / Hawk Point) exposes non-root-readable
+            // socket PPT wattage via `amdgpu` hwmon (`power1_label == "PPT"`).
+            if name == "amdgpu" {
+                let is_ppt = fs::read_to_string(dir.join("power1_label"))
+                    .map(|l| l.trim().eq_ignore_ascii_case("PPT"))
+                    .unwrap_or(false);
+                if is_ppt && apu_ppt_fallback.is_none() {
+                    let power1 = dir.join("power1_input");
+                    let power1_avg = dir.join("power1_average");
+                    if read_u64(&power1).is_some() {
+                        apu_ppt_fallback = Some(power1);
+                    } else if read_u64(&power1_avg).is_some() {
+                        apu_ppt_fallback = Some(power1_avg);
+                    }
+                }
+                continue;
+            }
+
             if !matches!(
                 name,
                 "zenergy" | "amd_energy" | "zenpower" | "fam15h_power" | "k10temp" | "coretemp"
@@ -81,6 +101,10 @@ fn discover_power_source() -> PowerSource {
             let power1 = dir.join("power1_input");
             if read_u64(&power1).is_some() {
                 return PowerSource::PowerUw { path: power1 };
+            }
+            let power1_avg = dir.join("power1_average");
+            if read_u64(&power1_avg).is_some() {
+                return PowerSource::PowerUw { path: power1_avg };
             }
 
             if let Ok(files) = fs::read_dir(&dir) {
@@ -110,6 +134,10 @@ fn discover_power_source() -> PowerSource {
                 }
             }
         }
+    }
+
+    if let Some(path) = apu_ppt_fallback {
+        return PowerSource::PowerUw { path };
     }
 
     PowerSource::None

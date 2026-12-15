@@ -7,9 +7,7 @@ use xptera_core::{CoreError, CoreResult, PowerState};
 const WMI_GUID_LOWER: &str = "3161c7c3-489f-4074-82ae-538101cce1c2";
 
 pub fn find_wmi_sysfs_dir() -> CoreResult<PathBuf> {
-    if let Ok(override_dir) = std::env::var("XPTERA_SYSFS")
-        .or_else(|_| std::env::var("YL16X_SYSFS"))
-    {
+    if let Ok(override_dir) = std::env::var("XPTERA_SYSFS") {
         let p = PathBuf::from(override_dir);
         if p.join("telemetry").exists() {
             return Ok(p);
@@ -18,7 +16,6 @@ pub fn find_wmi_sysfs_dir() -> CoreResult<PathBuf> {
 
     for base in [
         "/sys/bus/wmi/drivers/xptera-wmi",
-        "/sys/bus/wmi/drivers/yl16x-wmi",
         "/sys/bus/wmi/devices",
     ] {
         let base_path = Path::new(base);
@@ -38,7 +35,7 @@ pub fn find_wmi_sysfs_dir() -> CoreResult<PathBuf> {
     }
 
     Err(CoreError::Hardware(
-        "未检测到 xptera_wmi 内核驱动 (请确认已安装 xptera-wmi-dkms 并执行 sudo modprobe xptera_wmi)"
+        "未检测到 xptera_wmi 内核驱动 (请确认已安装 x-ptera 且已加载 xptera_wmi；开启 Secure Boot 时需完成 MOK 注册并重启)"
             .into(),
     ))
 }
@@ -63,13 +60,13 @@ pub fn write_attr(base: &Path, name: &str, value: &str) -> CoreResult<()> {
 pub fn read_cpu_brand_string() -> Option<String> {
     use std::arch::x86_64::__cpuid;
 
-    let max_ext = __cpuid(0x8000_0000).eax;
+    let max_ext = unsafe { __cpuid(0x8000_0000).eax };
     if max_ext < 0x8000_0004 {
         return None;
     }
     let mut bytes = [0u8; 48];
     for (i, leaf) in [0x8000_0002u32, 0x8000_0003, 0x8000_0004].iter().enumerate() {
-        let res = __cpuid(*leaf);
+        let res = unsafe { __cpuid(*leaf) };
         let base = i * 16;
         bytes[base..base + 4].copy_from_slice(&res.eax.to_le_bytes());
         bytes[base + 4..base + 8].copy_from_slice(&res.ebx.to_le_bytes());

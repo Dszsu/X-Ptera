@@ -1,0 +1,110 @@
+#!/bin/sh
+set -e
+
+#DEBHELPER#
+
+is_secure_boot_enabled() {
+    if command -v mokutil >/dev/null 2>&1; then
+        mokutil --sb-state 2>/dev/null | grep -qi "SecureBoot enabled" && return 0
+    fi
+    sb_var="/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+    if [ -r "$sb_var" ]; then
+        sb_val="$(od -An -t u1 "$sb_var" 2>/dev/null | awk '{print $NF}')"
+        [ "$sb_val" = "1" ] && return 0
+    fi
+    return 1
+}
+
+find_dkms_mok_cert() {
+    for cand in /var/lib/shim-signed/mok/MOK.der /var/lib/dkms/mok.pub; do
+        if [ -r "$cand" ]; then
+            echo "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+
+mok_is_pending_enroll() {
+    cert="$1"
+    command -v mokutil >/dev/null 2>&1 || return 1
+    command -v openssl >/dev/null 2>&1 || return 1
+    fp="$(openssl x509 -inform DER -in "$cert" -noout -fingerprint -sha1 2>/dev/null | sed 's/^.*=//')"
+    [ -n "$fp" ] || return 1
+    mokutil --list-new 2>/dev/null | grep -qi "$fp"
+}
+
+enroll_dkms_mok() {
+    cert="$(find_dkms_mok_cert || true)"
+    if [ -z "$cert" ] && [ -x /usr/sbin/update-secureboot-policy ]; then
+        /usr/sbin/update-secureboot-policy --new-key >/dev/null 2>&1 || true
+        cert="$(find_dkms_mok_cert || true)"
+    fi
+
+    if [ -z "$cert" ]; then
+        echo "x-ptera: Secure Boot is enabled, but no DKMS MOK certificate was found." >&2
+        return 0
+    fi
+
+    if ! command -v mokutil >/dev/null 2>&1; then
+        echo "x-ptera: Secure Boot is enabled. Install 'mokutil' and enroll '$cert' to load xptera_wmi." >&2
+        return 0
+    fi
+
+    if ! mokutil --test-key "$cert" 2>/dev/null | grep -q "is not"; then
+        return 0
+    fi
+
+    if mok_is_pending_enroll "$cert"; then
+        echo "x-ptera: Secure Boot MOK ($cert) is already queued for enrollment."
+        echo "x-ptera: Reboot and select 'Enroll MOK' in the UEFI MOK Manager screen."
+        return 0
+    fi
+
+    if [ "$cert" = "/var/lib/shim-signed/mok/MOK.der" ] && [ -x /usr/sbin/update-secureboot-policy ]; then
+        /usr/sbin/update-secureboot-policy --enroll-key || true
+    elif [ -r /dev/tty ] && [ -w /dev/tty ] && [ "${DEBIAN_FRONTEND:-}" != "noninteractive" ]; then
+        echo "x-ptera: Enrolling DKMS Secure Boot MOK ($cert)..."
+        mokutil --import "$cert" </dev/tty >/dev/tty || true
+    fi
+
+    if mok_is_pending_enroll "$cert"; then
+        echo "x-ptera: MOK queued successfully. Reboot and complete 'Enroll MOK' in UEFI to load xptera_wmi."
+    else
+        echo "x-ptera: Secure Boot is enabled and MOK ($cert) is not enrolled yet." >&2
+        if [ -x /usr/sbin/update-secureboot-policy ]; then
+            echo "x-ptera: Run 'sudo update-secureboot-policy --enroll-key' and reboot to load xptera_wmi." >&2
+        else
+            echo "x-ptera: Run 'sudo mokutil --import $cert' and reboot to load xptera_wmi." >&2
+        fi
+    fi
+}
+
+case "$1" in
+    configure)
+        if command -v udevadm >/dev/null 2>&1; then
+            udevadm control --reload-rules 2>/dev/null || true
+        fi
+
+        if is_secure_boot_enabled; then
+            enroll_dkms_mok
+        fi
+
+        if command -v modprobe >/dev/null 2>&1; then
+            if lsmod 2>/dev/null | grep -q "^xptera_wmi[[:space:]]"; then
+                rmmod xptera_wmi 2>/dev/null || true
+            fi
+            if modprobe xptera_wmi 2>/dev/null; then
+                if command -v udevadm >/dev/null 2>&1; then
+                    udevadm trigger --subsystem-match=wmi --subsystem-match=hidraw 2>/dev/null || true
+                fi
+            fi
+        fi
+
+        if command -v udevadm >/dev/null 2>&1; then
+            udevadm trigger --subsystem-match=usb --attr-match=bInterfaceClass=0e 2>/dev/null || true
+        fi
+        ;;
+esac
+
+exit 0

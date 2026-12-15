@@ -16,6 +16,7 @@
 #include <linux/bits.h>
 #include <linux/delay.h>
 #include <linux/device.h>
+#include <linux/dmi.h>
 #include <linux/hwmon.h>
 #include <linux/init.h>
 #include <linux/input.h>
@@ -76,6 +77,7 @@ struct xptera_wmi_data {
 	struct wmi_device *wdev;
 	struct device *hwmon_dev;
 	struct device *ppdev;
+	struct input_dev *numlock_idev;
 	struct mutex lock;
 
 	bool ec_mailbox_dirty;
@@ -728,7 +730,8 @@ static ssize_t telemetry_show(struct device *dev, struct device_attribute *attr,
 	struct xptera_wmi_data *data = dev_get_drvdata(dev);
 	u32 cpu_t = 0, gpu_t = 0, dgpu_st = 0;
 	u16 cpu_rpm = 0, gpu_rpm = 0;
-	u8 mode = 1, qcool = 0;
+	u8 mode = 1, qcool = 0, pwr_flags = 0;
+	bool charge_mode = true;
 
 	mutex_lock(&data->lock);
 	xptera_domethod_locked(data, XPTERA_DOMETHOD_GET_CPU_TEMP, &cpu_t);
@@ -738,13 +741,16 @@ static ssize_t telemetry_show(struct device *dev, struct device_attribute *attr,
 	xptera_index_read_locked(data, 96, &mode);
 	xptera_index_read_locked(data, 102, &qcool);
 	xptera_domethod_locked(data, XPTERA_DOMETHOD_GET_DGPU_STATUS, &dgpu_st);
+	if (xptera_ec_read_locked(data, 15, &pwr_flags) == 0)
+		charge_mode = (pwr_flags & 0x10) != 0;
 	mutex_unlock(&data->lock);
 
-	return sysfs_emit(buf, "%u %u %u %u %u %u %u %u %u\n",
+	return sysfs_emit(buf, "%u %u %u %u %u %u %u %u %u %u\n",
 			  cpu_t & 0xff, gpu_t & 0xff,
 			  cpu_rpm, gpu_rpm,
 			  data->cpu_max_rpm, data->gpu_max_rpm,
-			  mode, qcool == 1 ? 1 : 0, dgpu_st == 1 ? 1 : 0);
+			  mode, qcool == 1 ? 1 : 0, dgpu_st == 1 ? 1 : 0,
+			  charge_mode ? 1 : 0);
 }
 static DEVICE_ATTR_RO(telemetry);
 
@@ -1207,8 +1213,44 @@ static ssize_t fan_curve_store(struct device *dev, struct device_attribute *attr
 }
 static DEVICE_ATTR_RW(fan_curve);
 
+static ssize_t toggle_numlock_store(struct device *dev, struct device_attribute *attr,
+				    const char *buf, size_t count)
+{
+	struct xptera_wmi_data *data = dev_get_drvdata(dev);
+	bool trigger;
+
+	if (kstrtobool(buf, &trigger))
+		return -EINVAL;
+	if (!trigger)
+		return count;
+	if (!data->numlock_idev)
+		return -ENODEV;
+
+	mutex_lock(&data->lock);
+	input_report_key(data->numlock_idev, KEY_NUMLOCK, 1);
+	input_sync(data->numlock_idev);
+	input_report_key(data->numlock_idev, KEY_NUMLOCK, 0);
+	input_sync(data->numlock_idev);
+	mutex_unlock(&data->lock);
+	return count;
+}
+static DEVICE_ATTR_WO(toggle_numlock);
+
+static ssize_t bios_serial_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	const char *sn = dmi_get_system_info(DMI_PRODUCT_SERIAL);
+
+	if (!sn || !sn[0] || !strcasecmp(sn, "None") || !strcasecmp(sn, "Default string"))
+		sn = dmi_get_system_info(DMI_BOARD_SERIAL);
+	if (!sn || !sn[0] || !strcasecmp(sn, "None") || !strcasecmp(sn, "Default string"))
+		return sysfs_emit(buf, "\n");
+	return sysfs_emit(buf, "%s\n", sn);
+}
+static DEVICE_ATTR_RO(bios_serial);
+
 static struct attribute *xptera_wmi_attrs[] = {
 	&dev_attr_machine_info.attr,
+	&dev_attr_bios_serial.attr,
 	&dev_attr_telemetry.attr,
 	&dev_attr_performance_mode.attr,
 	&dev_attr_quick_cool.attr,
@@ -1220,6 +1262,7 @@ static struct attribute *xptera_wmi_attrs[] = {
 	&dev_attr_fan_sensitivity.attr,
 	&dev_attr_ec_sleep.attr,
 	&dev_attr_fan_curve.attr,
+	&dev_attr_toggle_numlock.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(xptera_wmi);
@@ -1293,6 +1336,18 @@ static int xptera_wmi_probe(struct wmi_device *wdev, const void *context)
 		data->ppdev = NULL;
 	}
 #endif
+
+	data->numlock_idev = devm_input_allocate_device(&wdev->dev);
+	if (data->numlock_idev) {
+		data->numlock_idev->name = "X-Ptera NumLock Key";
+		data->numlock_idev->phys = "wmi/xptera-numlock";
+		data->numlock_idev->id.bustype = BUS_HOST;
+		input_set_capability(data->numlock_idev, EV_KEY, KEY_NUMLOCK);
+		if (input_register_device(data->numlock_idev)) {
+			dev_warn(&wdev->dev, "numlock input registration failed\n");
+			data->numlock_idev = NULL;
+		}
+	}
 
 	mutex_lock(&xptera_active_lock);
 	xptera_active_data = data;

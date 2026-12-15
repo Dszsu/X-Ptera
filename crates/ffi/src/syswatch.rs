@@ -341,19 +341,28 @@ mod imp {
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::{SysEventCallback, SYS_EVENT_BLUETOOTH, SYS_EVENT_POWER};
+    use super::{
+        SysEventCallback, SYS_EVENT_BLUETOOTH, SYS_EVENT_CAMERA, SYS_EVENT_POWER,
+        SYS_EVENT_TOUCHPAD,
+    };
     use std::ffi::c_void;
     use std::fs::OpenOptions;
     use std::io::Read;
     use std::os::unix::io::AsRawFd;
+    use std::process::{Child, Command, Stdio};
     use std::thread::{self, JoinHandle};
 
     const POLLIN: i16 = 0x0001;
+    const POLLHUP: i16 = 0x0010;
+    const POLLERR: i16 = 0x0008;
     const RFKILL_TYPE_BLUETOOTH: u8 = 2;
     const AF_NETLINK: i32 = 16;
     const SOCK_RAW: i32 = 3;
     const SOCK_NONBLOCK: i32 = 0o4000;
     const NETLINK_KOBJECT_UEVENT: i32 = 15;
+    const F_GETFL: i32 = 3;
+    const F_SETFL: i32 = 4;
+    const O_NONBLOCK: i32 = 0o4000;
 
     #[repr(C)]
     struct PollFd {
@@ -373,8 +382,10 @@ mod imp {
     extern "C" {
         fn pipe(fds: *mut i32) -> i32;
         fn poll(fds: *mut PollFd, nfds: usize, timeout: i32) -> i32;
+        fn read(fd: i32, buf: *mut c_void, count: usize) -> isize;
         fn write(fd: i32, buf: *const c_void, count: usize) -> isize;
         fn close(fd: i32) -> i32;
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
         fn socket(domain: i32, ty: i32, protocol: i32) -> i32;
         fn bind(sockfd: i32, addr: *const SockAddrNl, addrlen: u32) -> i32;
         fn recv(sockfd: i32, buf: *mut c_void, len: usize, flags: i32) -> isize;
@@ -385,7 +396,67 @@ mod imp {
         thread: Option<JoinHandle<()>>,
     }
 
-    fn open_power_uevent_fd() -> Option<i32> {
+    struct LinePipe {
+        child: Child,
+        fd: i32,
+        buf: Vec<u8>,
+    }
+
+    impl LinePipe {
+        fn spawn(prog: &str, args: &[&str]) -> Option<Self> {
+            let child = Command::new(prog)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()?;
+            let fd = child.stdout.as_ref()?.as_raw_fd();
+            unsafe {
+                let flags = fcntl(fd, F_GETFL);
+                if flags >= 0 {
+                    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+                }
+            }
+            Some(Self {
+                child,
+                fd,
+                buf: Vec::with_capacity(512),
+            })
+        }
+
+        /// Drain available bytes and invoke `on_line` for each completed line.
+        /// Returns `false` if the child exited (EOF/error).
+        fn drain_lines<F: FnMut(&str)>(&mut self, mut on_line: F) -> bool {
+            let mut chunk = [0u8; 1024];
+            loop {
+                let n = unsafe { read(self.fd, chunk.as_mut_ptr().cast::<c_void>(), chunk.len()) };
+                if n > 0 {
+                    self.buf.extend_from_slice(&chunk[..n as usize]);
+                    while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
+                        let line_bytes: Vec<u8> = self.buf.drain(..=pos).collect();
+                        let line = String::from_utf8_lossy(&line_bytes);
+                        on_line(line.trim());
+                    }
+                    if self.buf.len() > 8192 {
+                        self.buf.clear();
+                    }
+                } else if n == 0 {
+                    return false;
+                } else {
+                    // EAGAIN / EWOULDBLOCK
+                    return true;
+                }
+            }
+        }
+
+        fn terminate(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    fn open_uevent_fd() -> Option<i32> {
         let fd = unsafe { socket(AF_NETLINK, SOCK_RAW | SOCK_NONBLOCK, NETLINK_KOBJECT_UEVENT) };
         if fd < 0 {
             return None;
@@ -416,14 +487,30 @@ mod imp {
 
     pub fn start(callback: SysEventCallback, user_data: *mut c_void) -> Option<Box<SysWatcher>> {
         let mut rfkill = OpenOptions::new().read(true).open("/dev/rfkill").ok();
-        let uevent_fd = open_power_uevent_fd();
-        if rfkill.is_none() && uevent_fd.is_none() {
+        let uevent_fd = open_uevent_fd();
+        let mut bt_mon = LinePipe::spawn("gdbus", &["monitor", "--system", "--dest", "org.bluez"]);
+        let mut tp_mon = LinePipe::spawn(
+            "gsettings",
+            &[
+                "monitor",
+                "org.gnome.desktop.peripherals.touchpad",
+                "send-events",
+            ],
+        );
+
+        if rfkill.is_none() && uevent_fd.is_none() && bt_mon.is_none() && tp_mon.is_none() {
             return None;
         }
         let mut pipe_fds = [0i32; 2];
         if unsafe { pipe(pipe_fds.as_mut_ptr()) } != 0 {
             if let Some(fd) = uevent_fd {
                 unsafe { close(fd) };
+            }
+            if let Some(ref mut p) = bt_mon {
+                p.terminate();
+            }
+            if let Some(ref mut p) = tp_mon {
+                p.terminate();
             }
             return None;
         }
@@ -457,6 +544,24 @@ mod imp {
                     });
                     idx
                 });
+                let bt_slot = bt_mon.as_ref().map(|p| {
+                    let idx = fds.len();
+                    fds.push(PollFd {
+                        fd: p.fd,
+                        events: POLLIN,
+                        revents: 0,
+                    });
+                    idx
+                });
+                let tp_slot = tp_mon.as_ref().map(|p| {
+                    let idx = fds.len();
+                    fds.push(PollFd {
+                        fd: p.fd,
+                        events: POLLIN,
+                        revents: 0,
+                    });
+                    idx
+                });
 
                 let mut rf_buf = [0u8; 8];
                 let mut uev_buf = [0u8; 4096];
@@ -471,14 +576,15 @@ mod imp {
                     if let (Some(idx), Some(ref mut rf)) = (rf_slot, &mut rfkill) {
                         if (fds[idx].revents & POLLIN) != 0 {
                             if rf.read_exact(&mut rf_buf).is_err() {
-                                break;
-                            }
-                            let rf_type = rf_buf[4];
-                            let soft = rf_buf[6];
-                            let hard = rf_buf[7];
-                            if rf_type == RFKILL_TYPE_BLUETOOTH {
-                                let val = if soft == 0 && hard == 0 { 1 } else { 0 };
-                                callback(SYS_EVENT_BLUETOOTH, val, user_raw as *mut c_void);
+                                fds[idx].fd = -1;
+                            } else {
+                                let rf_type = rf_buf[4];
+                                let soft = rf_buf[6];
+                                let hard = rf_buf[7];
+                                if rf_type == RFKILL_TYPE_BLUETOOTH {
+                                    let val = if soft == 0 && hard == 0 { 1 } else { 0 };
+                                    callback(SYS_EVENT_BLUETOOTH, val, user_raw as *mut c_void);
+                                }
                             }
                         }
                     }
@@ -501,10 +607,51 @@ mod imp {
                                         -1
                                     };
                                     callback(SYS_EVENT_POWER, val, user_raw as *mut c_void);
+                                } else if bytes_contain(pkt, b"SUBSYSTEM=video4linux")
+                                    && (bytes_contain(pkt, b"ACTION=add")
+                                        || bytes_contain(pkt, b"ACTION=remove"))
+                                {
+                                    callback(SYS_EVENT_CAMERA, -1, user_raw as *mut c_void);
                                 }
                             }
                         }
                     }
+                    if let (Some(idx), Some(ref mut mon)) = (bt_slot, &mut bt_mon) {
+                        if (fds[idx].revents & (POLLIN | POLLHUP | POLLERR)) != 0 {
+                            let alive = mon.drain_lines(|line| {
+                                if line.contains("org.bluez.Adapter1") {
+                                    if line.contains("'Powered': <true>") {
+                                        callback(SYS_EVENT_BLUETOOTH, 1, user_raw as *mut c_void);
+                                    } else if line.contains("'Powered': <false>") {
+                                        callback(SYS_EVENT_BLUETOOTH, 0, user_raw as *mut c_void);
+                                    }
+                                }
+                            });
+                            if !alive || (fds[idx].revents & (POLLHUP | POLLERR)) != 0 {
+                                fds[idx].fd = -1;
+                            }
+                        }
+                    }
+                    if let (Some(idx), Some(ref mut mon)) = (tp_slot, &mut tp_mon) {
+                        if (fds[idx].revents & (POLLIN | POLLHUP | POLLERR)) != 0 {
+                            let alive = mon.drain_lines(|line| {
+                                if line.contains("disabled") {
+                                    callback(SYS_EVENT_TOUCHPAD, 0, user_raw as *mut c_void);
+                                } else if line.contains("enabled") {
+                                    callback(SYS_EVENT_TOUCHPAD, 1, user_raw as *mut c_void);
+                                }
+                            });
+                            if !alive || (fds[idx].revents & (POLLHUP | POLLERR)) != 0 {
+                                fds[idx].fd = -1;
+                            }
+                        }
+                    }
+                }
+                if let Some(ref mut p) = bt_mon {
+                    p.terminate();
+                }
+                if let Some(ref mut p) = tp_mon {
+                    p.terminate();
                 }
                 if let Some(fd) = uevent_fd {
                     unsafe { close(fd) };
