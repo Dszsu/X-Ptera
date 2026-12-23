@@ -2,7 +2,7 @@
 
 **X-Ptera** 是面向 **机械革命 · 翼龙 16X（Mechrevo YiLong 16X）** 系列笔记本的开源跨平台硬件控制中心，支持 **Windows** 与 **Linux**。
 
-基于 **Rust 原生动态库（`xptera_ffi`）** + **Qt 6 Material Design 3** 构建，强调极低资源占用（Windows 托盘后台物理内存 < 2 MB、前台待机 CPU < 1%）与清爽流畅的 Material You 交互体验；在 Linux 端通过 DKMS 内核驱动原生融入系统电源档位与传感器生态。
+基于 **Rust 原生动态库（`xptera_ffi`）** + **Qt 6 Material Design 3** 构建，强调极低资源占用（Windows 托盘后台物理内存 < 10 MB、前台待机 CPU < 1%）与清爽流畅的 Material You 交互体验；在 Linux 端通过 DKMS 内核驱动原生融入系统电源档位与传感器生态。
 
 ---
 
