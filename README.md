@@ -1,10 +1,5 @@
 # X-Ptera
 
-> [!WARNING]
-> **项目仍在积极开发中（Work in Progress）**：当前尚未发布正式 Release 版本，界面、功能与跨平台细节仍在持续迭代完善中。
-> - **Windows**：核心硬件控制、Qt 6 MD3 界面、跨平台轻量托盘、极简状态浮窗与 WiX 5 `.msi` 安装包已完成真机实测。
-> - **Linux**：Ubuntu 26.04（Linux 7.0）已完成 DKMS 内核驱动、Rust 后端、Qt 6 界面、非 root `udev` 权限及 `.deb` 打包安装全流程真机实测验证。
-
 **X-Ptera** 是面向 **机械革命 · 翼龙 16X（Mechrevo YiLong 16X）** 系列笔记本的开源跨平台硬件控制中心，支持 **Windows** 与 **Linux**。
 
 基于 **Rust 原生动态库（`xptera_ffi`）** + **Qt 6 Material Design 3** 构建，强调极低资源占用（Windows 托盘后台物理内存 < 2 MB、前台待机 CPU < 1%）与清爽流畅的 Material You 交互体验；在 Linux 端通过 DKMS 内核驱动原生融入系统电源档位与传感器生态。
@@ -62,6 +57,11 @@
 - **机型**：机械革命 翼龙 16X 全系配置（运行时自动读取 CPU/GPU 型号、风扇上限、功耗墙与风扇曲线）
 - **Windows**：Windows 10 / 11 (x64)
 - **Linux**：Ubuntu 26.04（Linux 7.0+）及其他 Linux 6.14+ 发行版 (x86_64)
+
+> [!NOTE]
+> **真机验证情况**（界面、功能与跨平台细节仍在持续迭代完善中）：
+> - **Windows**：核心硬件控制、Qt 6 MD3 界面、跨平台轻量托盘、极简状态浮窗与 WiX 5 `.msi` 安装包已完成真机实测。
+> - **Linux**：Ubuntu 26.04（Linux 7.0）已完成 DKMS 内核驱动、Rust 后端、Qt 6 界面、非 root `udev` 权限及 `.deb` 打包安装全流程真机实测验证。
 
 ---
 
