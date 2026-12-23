@@ -1,7 +1,7 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: X-Ptera
 Upstream-Contact: Dszsu <dsz1234567809@outlook.com>
-Source: https://github.com/Dszsu/YiLong16X-ControlCenter
+Source: https://github.com/Dszsu/X-Ptera
 
 Files: *
 Copyright: 2026 Dszsu <dsz1234567809@outlook.com>
