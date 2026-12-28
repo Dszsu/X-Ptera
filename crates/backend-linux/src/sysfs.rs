@@ -83,9 +83,9 @@ pub fn read_cpu_brand_string() -> Option<String> {
 }
 
 pub fn read_linux_power_state() -> PowerState {
-    let mut ac_online = true;
-    let mut battery_percent = 100u8;
     let mut found_ac = false;
+    let mut any_ac_online = false;
+    let mut battery_percent = 100u8;
     let mut found_bat = false;
 
     if let Ok(entries) = fs::read_dir("/sys/class/power_supply") {
@@ -95,10 +95,12 @@ pub fn read_linux_power_state() -> PowerState {
                 continue;
             };
             match kind.trim() {
-                "Mains" if !found_ac => {
+                "Mains" => {
                     if let Ok(online) = fs::read_to_string(dir.join("online")) {
-                        ac_online = online.trim() == "1";
                         found_ac = true;
+                        if online.trim() == "1" {
+                            any_ac_online = true;
+                        }
                     }
                 }
                 "Battery" if !found_bat => {
@@ -114,6 +116,7 @@ pub fn read_linux_power_state() -> PowerState {
         }
     }
 
+    let ac_online = if found_ac { any_ac_online } else { true };
     PowerState {
         ac_online,
         charge_mode: ac_online,

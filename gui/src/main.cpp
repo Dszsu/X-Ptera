@@ -624,6 +624,12 @@ int main(int argc, char *argv[])
 
     QObject::connect(&backend, &BackendBridge::iccExternalChanged, &display,
                      &DisplayController::refreshDisplayInfo);
+    QObject::connect(&backend, &BackendBridge::powerResumeDetected, &display, [&backend, &display]() {
+        if (backend.ready()) {
+            backend.refreshTelemetry(false);
+        }
+        display.onPowerResume();
+    });
 
     // Cross-platform Qt QScreen::refreshRateChanged listener (Windows + Linux X11/Wayland)
     auto bindScreenSignals = [&display](QScreen *scr) {

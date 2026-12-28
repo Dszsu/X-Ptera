@@ -223,6 +223,7 @@ signals:
     void autoStartEnabledChanged();
     void deviceTogglesChanged();
     void iccExternalChanged();
+    void powerResumeDetected();
     void toastRequested(const QString &text, bool isError);
     void modeOsdRequested(const QString &kind, const QString &mode, bool quickCool);
 

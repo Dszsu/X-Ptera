@@ -837,6 +837,10 @@ void BackendBridge::handleSysEvent(uint32_t kind, int32_t value)
         }
         return;
     }
+    if (kind == 6) { // Linux logind PrepareForSleep(false) resume event
+        emit powerResumeDetected();
+        return;
+    }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     bool changed = false;
     if (kind == 1) { // Bluetooth Radio::StateChanged / Linux rfkill

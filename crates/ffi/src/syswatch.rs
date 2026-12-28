@@ -18,6 +18,8 @@ pub const SYS_EVENT_CAMERA: u32 = 3;
 #[allow(dead_code)]
 pub const SYS_EVENT_ICC: u32 = 4;
 pub const SYS_EVENT_POWER: u32 = 5;
+#[allow(dead_code)]
+pub const SYS_EVENT_POWER_RESUME: u32 = 6;
 
 pub type SysEventCallback = extern "C" fn(kind: u32, value: i32, user_data: *mut c_void);
 
@@ -343,7 +345,7 @@ mod imp {
 mod imp {
     use super::{
         SysEventCallback, SYS_EVENT_BLUETOOTH, SYS_EVENT_CAMERA, SYS_EVENT_POWER,
-        SYS_EVENT_TOUCHPAD,
+        SYS_EVENT_POWER_RESUME, SYS_EVENT_TOUCHPAD,
     };
     use std::ffi::c_void;
     use std::fs::OpenOptions;
@@ -497,8 +499,24 @@ mod imp {
                 "send-events",
             ],
         );
+        let mut sleep_mon = LinePipe::spawn(
+            "gdbus",
+            &[
+                "monitor",
+                "--system",
+                "--dest",
+                "org.freedesktop.login1",
+                "--object-path",
+                "/org/freedesktop/login1",
+            ],
+        );
 
-        if rfkill.is_none() && uevent_fd.is_none() && bt_mon.is_none() && tp_mon.is_none() {
+        if rfkill.is_none()
+            && uevent_fd.is_none()
+            && bt_mon.is_none()
+            && tp_mon.is_none()
+            && sleep_mon.is_none()
+        {
             return None;
         }
         let mut pipe_fds = [0i32; 2];
@@ -510,6 +528,9 @@ mod imp {
                 p.terminate();
             }
             if let Some(ref mut p) = tp_mon {
+                p.terminate();
+            }
+            if let Some(ref mut p) = sleep_mon {
                 p.terminate();
             }
             return None;
@@ -554,6 +575,15 @@ mod imp {
                     idx
                 });
                 let tp_slot = tp_mon.as_ref().map(|p| {
+                    let idx = fds.len();
+                    fds.push(PollFd {
+                        fd: p.fd,
+                        events: POLLIN,
+                        revents: 0,
+                    });
+                    idx
+                });
+                let sleep_slot = sleep_mon.as_ref().map(|p| {
                     let idx = fds.len();
                     fds.push(PollFd {
                         fd: p.fd,
@@ -646,11 +676,26 @@ mod imp {
                             }
                         }
                     }
+                    if let (Some(idx), Some(ref mut mon)) = (sleep_slot, &mut sleep_mon) {
+                        if (fds[idx].revents & (POLLIN | POLLHUP | POLLERR)) != 0 {
+                            let alive = mon.drain_lines(|line| {
+                                if line.contains("PrepareForSleep") && line.contains("(false,)") {
+                                    callback(SYS_EVENT_POWER_RESUME, 0, user_raw as *mut c_void);
+                                }
+                            });
+                            if !alive || (fds[idx].revents & (POLLHUP | POLLERR)) != 0 {
+                                fds[idx].fd = -1;
+                            }
+                        }
+                    }
                 }
                 if let Some(ref mut p) = bt_mon {
                     p.terminate();
                 }
                 if let Some(ref mut p) = tp_mon {
+                    p.terminate();
+                }
+                if let Some(ref mut p) = sleep_mon {
                     p.terminate();
                 }
                 if let Some(fd) = uevent_fd {

@@ -774,6 +774,45 @@ bool applyGdctlRefreshRate(int targetHz)
     return runCommandWithCLocale(QStringLiteral("gdctl"), args, ignored, 2000);
 }
 
+int queryLinuxCurrentHz()
+{
+    const LinuxGdctlState gd = queryGdctlState();
+    if (gd.valid && gd.currentHz > 0) {
+        return gd.currentHz;
+    }
+    QProcess proc;
+    proc.start(QStringLiteral("xrandr"), {QStringLiteral("--query")});
+    if (proc.waitForFinished(1200) && proc.exitCode() == 0) {
+        const QString out = QString::fromUtf8(proc.readAllStandardOutput());
+        const QRegularExpression re(QStringLiteral("(\\d+\\.\\d+)(\\*?)"));
+        bool inPrimary = false;
+        for (const QString &line : out.split('\n')) {
+            if (line.contains(QLatin1String(" connected primary"))
+                || (!inPrimary && line.contains(QLatin1String(" connected ")))) {
+                inPrimary = true;
+                continue;
+            }
+            if (inPrimary && !line.startsWith(' ')) {
+                break;
+            }
+            if (inPrimary && line.contains('*')) {
+                auto it = re.globalMatch(line);
+                while (it.hasNext()) {
+                    const auto m = it.next();
+                    if (m.captured(2) == QLatin1String("*")) {
+                        const int hz = static_cast<int>(std::lround(m.captured(1).toDouble()));
+                        if (hz >= 30) {
+                            return hz;
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+    return 0;
+}
+
 QString findPrimaryColordDevicePath()
 {
     QString out;
@@ -1211,6 +1250,11 @@ int DisplayController::queryCurrentRefreshRateOnly() const
     if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &cur) && cur.dmDisplayFrequency >= 30) {
         return static_cast<int>(cur.dmDisplayFrequency);
     }
+#elif defined(Q_OS_LINUX)
+    const int liveHz = queryLinuxCurrentHz();
+    if (liveHz >= 30) {
+        return liveHz;
+    }
 #endif
     return m_currentRefreshRate;
 }
@@ -1274,18 +1318,26 @@ bool DisplayController::applyRefreshRateInternal(int hz, bool isAuto)
         }
     }
 #elif defined(Q_OS_LINUX)
-    if (hz == m_currentRefreshRate) {
-        actualHz = hz;
-        ok = true;
-    } else if (applyGdctlRefreshRate(hz)) {
+    const int liveHz = queryLinuxCurrentHz();
+    if (liveHz == hz) {
         actualHz = hz;
         ok = true;
     } else {
-        QProcess proc;
-        proc.start(QStringLiteral("xrandr"), {QStringLiteral("--rate"), QString::number(hz)});
-        ok = proc.waitForFinished(1500) && proc.exitCode() == 0;
-        if (ok) {
-            actualHz = hz;
+        bool issued = applyGdctlRefreshRate(hz);
+        if (!issued) {
+            QProcess proc;
+            proc.start(QStringLiteral("xrandr"), {QStringLiteral("--rate"), QString::number(hz)});
+            issued = proc.waitForFinished(1500) && proc.exitCode() == 0;
+        }
+        if (issued) {
+            const int verifiedHz = queryLinuxCurrentHz();
+            if (verifiedHz >= 30) {
+                actualHz = verifiedHz;
+                ok = (verifiedHz == hz);
+            } else {
+                actualHz = hz;
+                ok = true;
+            }
         }
     }
 #endif
