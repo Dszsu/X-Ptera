@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -16,6 +17,7 @@
 #include <QRegularExpression>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QtEndian>
@@ -944,7 +946,17 @@ bool applyLinuxColordStandard()
 
 DisplayController::DisplayController(bool allowApplyOnStartup, QObject *parent)
     : QObject(parent)
+    , m_allowAutoApply(allowApplyOnStartup)
 {
+    m_autoRefreshRetryTimer = new QTimer(this);
+    m_autoRefreshRetryTimer->setSingleShot(true);
+    connect(m_autoRefreshRetryTimer, &QTimer::timeout, this, [this]() {
+        if (!m_allowAutoApply || !m_autoRefreshSwitch || !m_hasPowerState) {
+            return;
+        }
+        applyAutoRefreshForPower(m_lastKnownAcOnline);
+    });
+
     m_biosSerial = detectBiosSerial();
     loadDefaultPresets();
     loadPersistedSettings();
@@ -1139,77 +1151,39 @@ void DisplayController::refreshDisplayInfo()
         emit refreshChanged();
     }
     queryIccProfiles();
-}
 
-void DisplayController::setRefreshRate(int hz)
-{
-    if (hz <= 0 || hz == m_currentRefreshRate) {
-        return;
-    }
-
-    bool ok = false;
-#ifdef Q_OS_WINDOWS
-    DEVMODEW dm{};
-    dm.dmSize = sizeof(dm);
-    if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm)) {
-        dm.dmDisplayFrequency = static_cast<DWORD>(hz);
-        dm.dmFields = DM_DISPLAYFREQUENCY;
-        if (ChangeDisplaySettingsW(&dm, CDS_TEST) == DISP_CHANGE_SUCCESSFUL) {
-            ok = (ChangeDisplaySettingsW(&dm, CDS_UPDATEREGISTRY) == DISP_CHANGE_SUCCESSFUL);
+    // Heal drift if Windows/driver reset refresh rate (e.g. login init, sleep/wake, WM_DISPLAYCHANGE)
+    // while auto-switch is enabled, with a bounded retry budget to avoid flicker loops.
+    if (m_allowAutoApply && m_autoRefreshSwitch && m_hasPowerState && m_refreshRates.size() >= 2) {
+        const int target = targetAutoRefreshRate(m_lastKnownAcOnline);
+        if (target > 0) {
+            if (m_currentRefreshRate == target) {
+                if (m_autoRefreshRetryTimer) {
+                    m_autoRefreshRetryTimer->stop();
+                }
+                const qint64 now = QDateTime::currentMSecsSinceEpoch();
+                if (m_lastAutoApplyMs == 0 || (now - m_lastAutoApplyMs) > 10000) {
+                    m_autoRefreshRetryCount = 0;
+                }
+            } else if (m_autoRefreshRetryCount < 3
+                       && (!m_autoRefreshRetryTimer || !m_autoRefreshRetryTimer->isActive())) {
+                const qint64 now = QDateTime::currentMSecsSinceEpoch();
+                if (m_lastAutoApplyMs != 0 && (now - m_lastAutoApplyMs) <= 10000) {
+                    ++m_autoRefreshRetryCount;
+                }
+                if (m_autoRefreshRetryCount < 3) {
+                    scheduleAutoRefreshRetry(1200);
+                }
+            }
         }
     }
-#elif defined(Q_OS_LINUX)
-    if (applyGdctlRefreshRate(hz)) {
-        ok = true;
-    } else {
-        QProcess proc;
-        proc.start(QStringLiteral("xrandr"), {QStringLiteral("--rate"), QString::number(hz)});
-        ok = proc.waitForFinished(1500) && proc.exitCode() == 0;
-    }
-#endif
-
-    if (ok) {
-        m_currentRefreshRate = hz;
-        emit refreshChanged();
-    } else {
-        emit toastRequested(QStringLiteral("切换刷新率 %1 Hz 失败").arg(hz), true);
-        refreshDisplayInfo();
-    }
 }
 
-void DisplayController::setAutoRefreshSwitch(bool enabled, bool currentAcOnline)
+int DisplayController::targetAutoRefreshRate(bool acOnline) const
 {
-    m_autoRefreshSwitch = enabled;
-    m_lastKnownAcOnline = currentAcOnline;
-    m_hasPowerState = true;
-    QSettings s;
-    s.setValue(QStringLiteral("display/autoRefreshSwitch"), enabled);
-    emit refreshChanged();
-
-    if (enabled) {
-        applyAutoRefreshForPower(currentAcOnline);
-    }
-}
-
-void DisplayController::handlePowerStateChanged(bool acOnline)
-{
-    const bool changed = !m_hasPowerState || (acOnline != m_lastKnownAcOnline);
-    m_lastKnownAcOnline = acOnline;
-    m_hasPowerState = true;
-    if (m_autoRefreshSwitch && changed) {
-        applyAutoRefreshForPower(acOnline);
-    }
-}
-
-void DisplayController::applyAutoRefreshForPower(bool acOnline)
-{
-    if (m_refreshRates.isEmpty()) {
-        refreshDisplayInfo();
-    }
     if (m_refreshRates.size() < 2) {
-        return;
+        return 0;
     }
-    int target = m_currentRefreshRate;
     if (!acOnline) {
         // Battery: lowest refresh rate >= 59 Hz (matching official Page3ViewModel)
         int low = 1000;
@@ -1219,21 +1193,212 @@ void DisplayController::applyAutoRefreshForPower(bool acOnline)
                 low = r;
             }
         }
-        if (low < 1000) {
-            target = low;
-        }
-    } else {
-        // AC: highest available refresh rate
-        int high = 0;
-        for (const QVariant &v : m_refreshRates) {
-            high = std::max(high, v.toInt());
-        }
-        if (high > 0) {
-            target = high;
+        return (low < 1000) ? low : 0;
+    }
+    // Adapter / USB: highest available refresh rate
+    int high = 0;
+    for (const QVariant &v : m_refreshRates) {
+        high = std::max(high, v.toInt());
+    }
+    return high;
+}
+
+int DisplayController::queryCurrentRefreshRateOnly() const
+{
+#ifdef Q_OS_WINDOWS
+    DEVMODEW cur{};
+    cur.dmSize = sizeof(cur);
+    if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &cur) && cur.dmDisplayFrequency >= 30) {
+        return static_cast<int>(cur.dmDisplayFrequency);
+    }
+#endif
+    return m_currentRefreshRate;
+}
+
+void DisplayController::scheduleAutoRefreshRetry(int delayMs)
+{
+    if (!m_autoRefreshRetryTimer || m_autoRefreshRetryCount >= 3) {
+        return;
+    }
+    static constexpr int kBackoffMs[] = {1500, 3000, 5000};
+    const int chosen = (delayMs > 0)
+        ? delayMs
+        : kBackoffMs[std::clamp(m_autoRefreshRetryCount, 0, 2)];
+    m_autoRefreshRetryTimer->start(chosen);
+}
+
+void DisplayController::setRefreshRate(int hz)
+{
+    if (m_autoRefreshRetryTimer) {
+        m_autoRefreshRetryTimer->stop();
+    }
+    m_autoRefreshRetryCount = 0;
+    applyRefreshRateInternal(hz, false);
+}
+
+bool DisplayController::applyRefreshRateInternal(int hz, bool isAuto)
+{
+    if (hz <= 0) {
+        return false;
+    }
+    if (!isAuto && hz == m_currentRefreshRate) {
+        return true;
+    }
+
+    bool ok = false;
+    int actualHz = 0;
+#ifdef Q_OS_WINDOWS
+    DEVMODEW dm{};
+    dm.dmSize = sizeof(dm);
+    if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm)) {
+        if (static_cast<int>(dm.dmDisplayFrequency) == hz) {
+            actualHz = hz;
+            ok = true;
+        } else {
+            dm.dmDisplayFrequency = static_cast<DWORD>(hz);
+            dm.dmFields = DM_DISPLAYFREQUENCY;
+            if (ChangeDisplaySettingsW(&dm, CDS_TEST) == DISP_CHANGE_SUCCESSFUL) {
+                const LONG rc = ChangeDisplaySettingsW(&dm, CDS_UPDATEREGISTRY);
+                if (rc == DISP_CHANGE_SUCCESSFUL) {
+                    DEVMODEW verify{};
+                    verify.dmSize = sizeof(verify);
+                    if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &verify)) {
+                        actualHz = static_cast<int>(verify.dmDisplayFrequency);
+                        ok = (actualHz == hz);
+                    } else {
+                        actualHz = hz;
+                        ok = true;
+                    }
+                }
+            }
         }
     }
+#elif defined(Q_OS_LINUX)
+    if (hz == m_currentRefreshRate) {
+        actualHz = hz;
+        ok = true;
+    } else if (applyGdctlRefreshRate(hz)) {
+        actualHz = hz;
+        ok = true;
+    } else {
+        QProcess proc;
+        proc.start(QStringLiteral("xrandr"), {QStringLiteral("--rate"), QString::number(hz)});
+        ok = proc.waitForFinished(1500) && proc.exitCode() == 0;
+        if (ok) {
+            actualHz = hz;
+        }
+    }
+#endif
+
+    if (ok) {
+        const bool changed = (m_currentRefreshRate != actualHz);
+        m_currentRefreshRate = actualHz;
+        if (isAuto) {
+            m_lastAutoApplyMs = QDateTime::currentMSecsSinceEpoch();
+        }
+        if (changed) {
+            emit refreshChanged();
+        }
+        return true;
+    }
+
+    if (actualHz > 0 && actualHz != m_currentRefreshRate) {
+        m_currentRefreshRate = actualHz;
+        emit refreshChanged();
+    }
+    if (isAuto) {
+        if (m_autoRefreshRetryCount < 3) {
+            const int delayIdx = m_autoRefreshRetryCount;
+            ++m_autoRefreshRetryCount;
+            static constexpr int kBackoffMs[] = {1500, 3000, 5000};
+            if (m_autoRefreshRetryTimer) {
+                m_autoRefreshRetryTimer->start(kBackoffMs[std::clamp(delayIdx, 0, 2)]);
+            }
+        }
+    } else {
+        emit toastRequested(QStringLiteral("切换刷新率 %1 Hz 失败").arg(hz), true);
+        refreshDisplayInfo();
+    }
+    return false;
+}
+
+void DisplayController::setAutoRefreshSwitch(bool enabled, bool currentAcOnline)
+{
+    m_autoRefreshSwitch = enabled;
+    m_lastKnownAcOnline = currentAcOnline;
+    m_hasPowerState = true;
+    m_autoRefreshRetryCount = 0;
+    if (m_autoRefreshRetryTimer) {
+        m_autoRefreshRetryTimer->stop();
+    }
+    QSettings s;
+    s.setValue(QStringLiteral("display/autoRefreshSwitch"), enabled);
+    emit refreshChanged();
+
+    if (enabled && m_allowAutoApply) {
+        applyAutoRefreshForPower(currentAcOnline);
+    }
+}
+
+void DisplayController::handlePowerStateChanged(bool acOnline)
+{
+    const bool powerChanged = !m_hasPowerState || (acOnline != m_lastKnownAcOnline);
+    m_lastKnownAcOnline = acOnline;
+    m_hasPowerState = true;
+    if (powerChanged) {
+        m_autoRefreshRetryCount = 0;
+        if (m_autoRefreshRetryTimer) {
+            m_autoRefreshRetryTimer->stop();
+        }
+    }
+    if (!m_allowAutoApply || !m_autoRefreshSwitch) {
+        return;
+    }
+    // Always verify live refresh rate on power state signals (not only when acOnline flips),
+    // fixing stuck 60Hz after login/reboot/sleep-resume or failed early switches.
+    if (powerChanged) {
+        applyAutoRefreshForPower(acOnline);
+    } else if (m_refreshRates.size() >= 2) {
+        const int liveHz = queryCurrentRefreshRateOnly();
+        if (liveHz != m_currentRefreshRate && liveHz > 0) {
+            m_currentRefreshRate = liveHz;
+            emit refreshChanged();
+        }
+        const int target = targetAutoRefreshRate(acOnline);
+        if (target > 0 && liveHz != target && m_autoRefreshRetryCount < 3
+            && (!m_autoRefreshRetryTimer || !m_autoRefreshRetryTimer->isActive())) {
+            applyAutoRefreshForPower(acOnline);
+        }
+    }
+}
+
+void DisplayController::onPowerResume()
+{
+    if (!m_allowAutoApply || !m_autoRefreshSwitch || !m_hasPowerState) {
+        return;
+    }
+    m_autoRefreshRetryCount = 0;
+    scheduleAutoRefreshRetry(800);
+}
+
+void DisplayController::applyAutoRefreshForPower(bool acOnline)
+{
+    if (m_refreshRates.size() < 2) {
+        refreshDisplayInfo();
+    }
+    if (m_refreshRates.size() < 2) {
+        return;
+    }
+    const int liveHz = queryCurrentRefreshRateOnly();
+    if (liveHz > 0 && liveHz != m_currentRefreshRate) {
+        m_currentRefreshRate = liveHz;
+        emit refreshChanged();
+    }
+    const int target = targetAutoRefreshRate(acOnline);
     if (target > 0 && target != m_currentRefreshRate) {
-        setRefreshRate(target);
+        applyRefreshRateInternal(target, true);
+    } else if (target > 0 && m_autoRefreshRetryTimer) {
+        m_autoRefreshRetryTimer->stop();
     }
 }
 

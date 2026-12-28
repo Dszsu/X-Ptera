@@ -71,18 +71,104 @@ private:
 };
 
 #ifdef Q_OS_WINDOWS
-// Native Win32 event filter (zero extra threads, zero polling):
-// - WM_QUERYENDSESSION / WM_ENDSESSION: prompt clean shutdown for MSI Restart Manager
-// - WM_DEVICECHANGE (DBT_DEVNODES_CHANGED): instant camera enable/disable sync
-// - WM_DISPLAYCHANGE: instant display refresh rate & resolution sync
-// - WM_POWERBROADCAST (PBT_APMPOWERSTATUSCHANGE): instant AC/battery & auto-refresh sync
-class WindowsSessionCloseFilter : public QAbstractNativeEventFilter
+// Hidden top-level Win32 tool window (WS_POPUP, never shown, NOT HWND_MESSAGE)
+// so HWND_BROADCAST messages (WM_DISPLAYCHANGE, WM_POWERBROADCAST, WM_DEVICECHANGE,
+// WM_QUERYENDSESSION/WM_ENDSESSION) arrive even when started with --tray before the
+// QQuickWindow ever creates its native HWND.
+class Win32BroadcastWindow
 {
 public:
     std::function<void()> onDeviceChange;
     std::function<void()> onDisplayChange;
     std::function<void()> onPowerChange;
+    std::function<void()> onPowerResume;
 
+    Win32BroadcastWindow() = default;
+    ~Win32BroadcastWindow() { destroy(); }
+
+    Win32BroadcastWindow(const Win32BroadcastWindow &) = delete;
+    Win32BroadcastWindow &operator=(const Win32BroadcastWindow &) = delete;
+
+    bool create()
+    {
+        if (m_hwnd) return true;
+        HINSTANCE inst = GetModuleHandleW(nullptr);
+        constexpr wchar_t kClassName[] = L"XPteraBroadcastWindow";
+        WNDCLASSW wc{};
+        wc.lpfnWndProc = &Win32BroadcastWindow::wndProc;
+        wc.hInstance = inst;
+        wc.lpszClassName = kClassName;
+        RegisterClassW(&wc);
+
+        m_hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            kClassName,
+            L"",
+            WS_POPUP,
+            0, 0, 0, 0,
+            nullptr,
+            nullptr,
+            inst,
+            this);
+        return m_hwnd != nullptr;
+    }
+
+    void destroy()
+    {
+        if (m_hwnd) {
+            DestroyWindow(m_hwnd);
+            m_hwnd = nullptr;
+        }
+    }
+
+private:
+    static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+    {
+        auto *self = reinterpret_cast<Win32BroadcastWindow *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (msg == WM_NCCREATE) {
+            auto *cs = reinterpret_cast<CREATESTRUCTW *>(lParam);
+            self = static_cast<Win32BroadcastWindow *>(cs->lpCreateParams);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        }
+        if (self) {
+            if (msg == WM_QUERYENDSESSION) {
+                return 1;
+            }
+            if (msg == WM_ENDSESSION && wParam != 0) {
+                QCoreApplication::quit();
+                return 0;
+            }
+            constexpr UINT kWmDeviceChange = 0x0219;
+            constexpr WPARAM kDbtDevnodesChanged = 0x0007;
+            constexpr UINT kWmDisplayChange = 0x007E;
+            constexpr UINT kWmPowerBroadcast = 0x0218;
+            constexpr WPARAM kPbtApmResumeSuspend = 0x0007;
+            constexpr WPARAM kPbtApmPowerStatusChange = 0x000A;
+            constexpr WPARAM kPbtApmResumeAutomatic = 0x0012;
+
+            if (msg == kWmDeviceChange && wParam == kDbtDevnodesChanged) {
+                if (self->onDeviceChange) self->onDeviceChange();
+            } else if (msg == kWmDisplayChange) {
+                if (self->onDisplayChange) self->onDisplayChange();
+            } else if (msg == kWmPowerBroadcast) {
+                if (wParam == kPbtApmPowerStatusChange) {
+                    if (self->onPowerChange) self->onPowerChange();
+                } else if (wParam == kPbtApmResumeSuspend
+                           || wParam == kPbtApmResumeAutomatic) {
+                    if (self->onPowerResume) self->onPowerResume();
+                }
+            }
+        }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+
+    HWND m_hwnd = nullptr;
+};
+
+// Native Win32 event filter (zero extra threads, zero polling) for Qt windows:
+class WindowsSessionCloseFilter : public QAbstractNativeEventFilter
+{
+public:
     bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override
     {
         if (eventType == "windows_generic_MSG" || eventType == "windows_dispatcher_MSG") {
@@ -95,24 +181,6 @@ public:
                 QCoreApplication::quit();
                 if (result) *result = 0;
                 return true;
-            }
-            constexpr UINT kWmDeviceChange = 0x0219;
-            constexpr WPARAM kDbtDevnodesChanged = 0x0007;
-            constexpr UINT kWmDisplayChange = 0x007E;
-            constexpr UINT kWmPowerBroadcast = 0x0218;
-            constexpr WPARAM kPbtApmResumeSuspend = 0x0007;
-            constexpr WPARAM kPbtApmPowerStatusChange = 0x000A;
-            constexpr WPARAM kPbtApmResumeAutomatic = 0x0012;
-
-            if (msg->message == kWmDeviceChange && msg->wParam == kDbtDevnodesChanged) {
-                if (onDeviceChange) onDeviceChange();
-            } else if (msg->message == kWmDisplayChange) {
-                if (onDisplayChange) onDisplayChange();
-            } else if (msg->message == kWmPowerBroadcast
-                       && (msg->wParam == kPbtApmPowerStatusChange
-                           || msg->wParam == kPbtApmResumeSuspend
-                           || msg->wParam == kPbtApmResumeAutomatic)) {
-                if (onPowerChange) onPowerChange();
             }
         }
         return false;
@@ -587,14 +655,33 @@ int main(int argc, char *argv[])
         }
     });
 
-    sessionCloseFilter.onDeviceChange = [&deviceChangeDebounce]() {
+    QTimer powerResumeDebounce(&app);
+    powerResumeDebounce.setSingleShot(true);
+    powerResumeDebounce.setInterval(800);
+    QObject::connect(&powerResumeDebounce, &QTimer::timeout, &backend, [&backend, &display]() {
+        if (backend.ready()) {
+            backend.refreshTelemetry(false);
+        }
+        display.onPowerResume();
+    });
+
+    Win32BroadcastWindow broadcastWindow;
+    broadcastWindow.create();
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [&broadcastWindow]() {
+        broadcastWindow.destroy();
+    });
+
+    broadcastWindow.onDeviceChange = [&deviceChangeDebounce]() {
         deviceChangeDebounce.start();
     };
-    sessionCloseFilter.onDisplayChange = [&displayChangeDebounce]() {
+    broadcastWindow.onDisplayChange = [&displayChangeDebounce]() {
         displayChangeDebounce.start();
     };
-    sessionCloseFilter.onPowerChange = [&powerChangeDebounce]() {
+    broadcastWindow.onPowerChange = [&powerChangeDebounce]() {
         powerChangeDebounce.start();
+    };
+    broadcastWindow.onPowerResume = [&powerResumeDebounce]() {
+        powerResumeDebounce.start();
     };
 #endif
 

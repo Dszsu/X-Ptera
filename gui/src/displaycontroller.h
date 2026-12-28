@@ -8,6 +8,7 @@
 #include <cstdint>
 
 class QNetworkAccessManager;
+class QTimer;
 
 struct ColorEnhancePreset {
     int brightness = 50;      // 30..100 (default 50 -> 1.0x)
@@ -94,6 +95,7 @@ public:
     Q_INVOKABLE void applyIccProfileByIndex(int index);
 
     void handlePowerStateChanged(bool acOnline);
+    void onPowerResume();
 
 signals:
     void refreshChanged();
@@ -110,6 +112,10 @@ private:
     void applyCurrentGamma();
     void restoreOriginalGamma();
     void applyAutoRefreshForPower(bool acOnline);
+    int targetAutoRefreshRate(bool acOnline) const;
+    int queryCurrentRefreshRateOnly() const;
+    bool applyRefreshRateInternal(int hz, bool isAuto);
+    void scheduleAutoRefreshRetry(int delayMs = -1);
     void queryIccProfiles();
     QString findFactoryProfilePath(QString *outName = nullptr) const;
     bool applyCalibrationFromPath(const QString &filePath, const QString &fileName);
@@ -118,8 +124,12 @@ private:
     QVariantList m_refreshRates;
     int m_currentRefreshRate = 0;
     bool m_autoRefreshSwitch = true;
+    bool m_allowAutoApply = true;
     bool m_lastKnownAcOnline = true;
     bool m_hasPowerState = false;
+    QTimer *m_autoRefreshRetryTimer = nullptr;
+    int m_autoRefreshRetryCount = 0;
+    qint64 m_lastAutoApplyMs = 0;
 
     bool m_colorEnhanceSupported = true;
     bool m_colorEnhanceEnabled = false;
