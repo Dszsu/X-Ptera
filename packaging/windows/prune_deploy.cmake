@@ -20,6 +20,8 @@ endif()
 set(_remove_files
     "${_root}/opengl32sw.dll"
     "${_root}/D3Dcompiler_47.dll"
+    "${_root}/dxcompiler.dll"
+    "${_root}/dxil.dll"
     "${_root}/Qt6Widgets.dll"
     "${_root}/Qt6Svg.dll"
     "${_root}/Qt6QuickEffects.dll"

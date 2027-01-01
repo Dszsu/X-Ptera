@@ -2,10 +2,17 @@
 
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 
+XPTERA_VERSION := $(shell tr -d '[:space:]' < VERSION)
+DEB_UPSTREAM_VERSION := $(shell dpkg-parsechangelog -S Version | sed 's/-[^-]*$$//')
+
 %:
 	dh $@ --buildsystem=cmake+ninja --sourcedirectory=gui
 
 override_dh_auto_configure:
+	@if [ "$(XPTERA_VERSION)" != "$(DEB_UPSTREAM_VERSION)" ]; then \
+		echo "ERROR: VERSION ($(XPTERA_VERSION)) does not match debian/changelog upstream version ($(DEB_UPSTREAM_VERSION))" >&2; \
+		exit 1; \
+	fi
 	dh_auto_configure -- -DCMAKE_BUILD_TYPE=Release
 
 override_dh_auto_build:
@@ -19,5 +26,10 @@ override_dh_auto_clean:
 override_dh_auto_test:
 	cargo test --locked -p xptera-proto -p xptera-core
 
+override_dh_install:
+	dh_install
+	install -d debian/x-ptera/usr/src/xptera-wmi-$(XPTERA_VERSION)
+	install -m 0644 kernel/xptera-wmi/xptera_wmi.c kernel/xptera-wmi/Makefile debian/x-ptera/usr/src/xptera-wmi-$(XPTERA_VERSION)/
+
 override_dh_dkms:
-	dh_dkms -V 0.2.1
+	dh_dkms -V $(XPTERA_VERSION)

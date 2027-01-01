@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(XPtera VERSION 0.2.1 LANGUAGES CXX)
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" XPTERA_VERSION_LINES LIMIT_COUNT 1)
+string(STRIP "${XPTERA_VERSION_LINES}" XPTERA_VERSION)
+if(NOT XPTERA_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+    message(FATAL_ERROR "Invalid version '${XPTERA_VERSION}' in VERSION file (expected X.Y.Z)")
+endif()
+
+project(XPtera VERSION "${XPTERA_VERSION}" LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -35,9 +41,14 @@ set(APP_PAGE_FILES
 
 set(APP_PLATFORM_SOURCES)
 if(WIN32)
-    list(APPEND APP_PLATFORM_SOURCES
-        "${CMAKE_CURRENT_SOURCE_DIR}/../packaging/windows/xptera.rc"
+    file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../packaging/windows/xptera.ico" XPTERA_ICON_PATH)
+    set(XPTERA_RC_FILE "${CMAKE_CURRENT_BINARY_DIR}/xptera.rc")
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/../packaging/windows/xptera.rc.in"
+        "${XPTERA_RC_FILE}"
+        @ONLY
     )
+    list(APPEND APP_PLATFORM_SOURCES "${XPTERA_RC_FILE}")
 endif()
 
 qt_add_executable(XPtera WIN32 MACOSX_BUNDLE
