@@ -20,4 +20,4 @@ override_dh_auto_test:
 	cargo test --locked -p xptera-proto -p xptera-core
 
 override_dh_dkms:
-	dh_dkms -V 0.2.0
+	dh_dkms -V 0.2.1

@@ -1,3 +1,13 @@
+x-ptera (0.2.1-1) resolute; urgency=medium
+
+  * Fixed auto-refresh rate staying at 60Hz after tray startup, resume from
+    sleep/suspend, or driver resets on Windows and Linux.
+  * Added Linux refresh rate read-back verification (gdctl/xrandr),
+    PrepareForSleep resume monitoring, and multi-Mains power supply detection.
+  * Updated README platform verification notes.
+
+ -- X-Ptera Contributors <dev@xptera.local>  Fri, 01 Jan 2027 21:27:00 +0800
+
 x-ptera (0.2.0-1) resolute; urgency=medium
 
   * Rebranded to X-Ptera (XPtera) with unified directory structure, single-instance
