@@ -1,7 +1,7 @@
 use std::f32::consts::PI;
 
 use cpui::{
-    Color, ColorStop, CursorIcon, FillRule, Font, GradientShape, LineCap, LineJoin, Painter, Path,
+    Color, ColorStop, FillRule, Font, FontWeight, GradientShape, LineCap, LineJoin, Painter, Path,
     Rect, Response, Sizing, StrokeStyle, Ui, Widget,
 };
 use xptera_core::{FanCurve, LightEffect, LightState};
@@ -16,49 +16,32 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> Color {
     }
 }
 
-/// Minimal geometric squircle app emblem (Apple HIG continuous icon feel).
-pub struct BrandLogo {
+/// Crisp monochrome geometric "X" emblem matching Qt `Main.qml`.
+pub struct BrandMark {
     pub size: f32,
-    pub accent: Color,
+    pub bg: Color,
+    pub fg: Color,
 }
 
-impl Widget for BrandLogo {
+impl Widget for BrandMark {
     fn show(self, ui: &mut Ui<'_>) -> Response {
         let s = self.size;
         ui.canvas(s, s).pointer_events_none().paint(|p| {
-            let rect = Rect::new(0.0, 0.0, s, s);
-            let mut bg = Path::new();
-            bg.rounded_rect(rect, s * 0.25);
-            let top = self.accent.mix(Color::hex(0xffffff), 0.14);
-            let bot = self.accent.mix(Color::hex(0x000000), 0.16);
-            p.fill_path_gradient(
-                &bg,
-                FillRule::NonZero,
-                GradientShape::Linear(180.0),
-                &[ColorStop::new(top, 0.0), ColorStop::new(bot, 1.0)],
-                rect,
-            );
-
-            let stroke = StrokeStyle::new((s * 0.088).max(1.8))
-                .cap(LineCap::Round)
-                .join(LineJoin::Round);
-            let mut wing = Path::new();
-            wing.move_to(s * 0.28, s * 0.31)
-                .line_to(s * 0.50, s * 0.52)
-                .line_to(s * 0.72, s * 0.31);
-            p.stroke_path(&wing, stroke, Color::hex(0xffffff));
-
-            let mut lower = Path::new();
-            lower
-                .move_to(s * 0.33, s * 0.71)
-                .line_to(s * 0.50, s * 0.54)
-                .line_to(s * 0.67, s * 0.71);
-            p.stroke_path(&lower, stroke, Color::hex(0xffffff).alpha(0.78));
+            p.rounded(Rect::new(0.0, 0.0, s, s), s * 0.28, self.bg);
+            let stroke = StrokeStyle::new((s * 0.10).max(2.2)).cap(LineCap::Round);
+            let pad = s * 0.29;
+            let mut x_path = Path::new();
+            x_path
+                .move_to(pad, pad)
+                .line_to(s - pad, s - pad)
+                .move_to(s - pad, pad)
+                .line_to(pad, s - pad);
+            p.stroke_path(&x_path, stroke, self.fg);
         })
     }
 }
 
-/// Minimal circular status dot indicator.
+/// Minimal circular indicator dot.
 pub struct StatusDot {
     pub color: Color,
     pub size: f32,
@@ -70,22 +53,6 @@ impl Widget for StatusDot {
         ui.canvas(s, s).pointer_events_none().paint(|p| {
             p.rounded(Rect::new(0.0, 0.0, s, s), s * 0.5, self.color);
         })
-    }
-}
-
-/// Hairline vertical divider for unified grouped metadata bars.
-pub struct HairlineV {
-    pub height: f32,
-    pub color: Color,
-}
-
-impl Widget for HairlineV {
-    fn show(self, ui: &mut Ui<'_>) -> Response {
-        ui.canvas(1.0, self.height)
-            .pointer_events_none()
-            .paint(|p| {
-                p.rect(Rect::new(0.0, 0.0, 1.0, self.height), self.color);
-            })
     }
 }
 
@@ -105,7 +72,7 @@ impl Widget for HairlineH {
     }
 }
 
-/// Ultra-clean Apple/M3 linear progress track.
+/// Ultra-clean monochrome linear bar.
 pub struct SlimBar {
     pub fraction: f32,
     pub color: Color,
@@ -129,56 +96,16 @@ impl Widget for SlimBar {
     }
 }
 
-/// Round color swatch button with Apple-style inset ring when selected.
-pub struct ColorSwatch {
-    pub color: Color,
-    pub selected: bool,
-}
-
-impl Widget for ColorSwatch {
-    fn show(self, ui: &mut Ui<'_>) -> Response {
-        let size = 26.0;
-        let response = ui.canvas(size, size).paint(|p| {
-            let state = p.response();
-            let inset = match (state.pressed(), state.hovered()) {
-                (true, _) => 5.0,
-                (false, true) => 2.8,
-                (false, false) => {
-                    if self.selected {
-                        4.8
-                    } else {
-                        3.8
-                    }
-                }
-            };
-            let side = size - 2.0 * inset;
-            p.rounded(Rect::new(inset, inset, side, side), side * 0.5, self.color);
-            if self.selected {
-                p.circle(
-                    (size * 0.5, size * 0.5),
-                    size * 0.5 - 1.5,
-                    1.6,
-                    self.color.alpha(0.85),
-                );
-            }
-        });
-        if response.hovered() {
-            ui.set_cursor(CursorIcon::Pointer);
-        }
-        response
-    }
-}
-
-/// Razor-sharp Apple Watch / M3 circular progress ring (zero muddy halo).
+/// Monochrome circular gauge mirroring Qt `Md3RingGauge`.
 pub struct RingGauge {
     pub size: f32,
     pub value: f32,
     pub max_value: f32,
-    pub label: String,
-    pub unit: String,
-    pub subtext: String,
-    pub color: Color,
-    pub track: Color,
+    pub main_text: String,
+    pub unit_text: String,
+    pub sub_text: String,
+    pub ring_color: Color,
+    pub track_color: Color,
 }
 
 impl Widget for RingGauge {
@@ -192,59 +119,69 @@ impl Widget for RingGauge {
         ui.canvas(size, size).pointer_events_none().paint(|p| {
             let (w, h) = p.size();
             let cx = w * 0.5;
-            let cy = h * 0.5 + 3.0;
-            let stroke = (size * 0.06).clamp(5.5, 7.5);
-            let radius = size * 0.5 - stroke - 2.0;
+            // Shift center slightly down so the open-bottom 270° arc is optically centered vertically.
+            let cy = h * 0.5 + size * 0.055;
+            let stroke = (size * 0.068).clamp(6.0, 8.5);
+            let radius = size * 0.5 - stroke - 3.0;
             let start = 135.0_f32 * PI / 180.0;
             let sweep = 270.0_f32 * PI / 180.0;
             let style = StrokeStyle::new(stroke).cap(LineCap::Round);
 
-            let mut track_path = Path::new();
-            track_path.arc((cx, cy), radius, start, start + sweep);
-            p.stroke_path(&track_path, style, self.track);
+            let mut track = Path::new();
+            track.arc((cx, cy), radius, start, start + sweep);
+            p.stroke_path(&track, style, self.track_color);
 
             if ratio > 0.008 {
-                let mut active_path = Path::new();
-                active_path.arc((cx, cy), radius, start, start + sweep * ratio);
-                p.stroke_path(&active_path, style, self.color);
+                let mut arc = Path::new();
+                arc.arc((cx, cy), radius, start, start + sweep * ratio);
+                p.stroke_path(&arc, style, self.ring_color);
             }
 
-            let val_font = Font::ui((size * 0.255).round()).weight(cpui::FontWeight(600)).tabular_nums();
-            let unit_font = Font::ui((size * 0.11).round());
-            let sub_font = Font::ui((size * 0.095).max(10.0));
+            let val_scale = if self.main_text.len() >= 4 {
+                0.175
+            } else {
+                0.215
+            };
+            let val_font = Font::ui((size * val_scale).round())
+                .weight(FontWeight(700))
+                .tabular_nums();
+            let unit_font = Font::ui((size * 0.088).max(9.5));
+            let sub_font = Font::ui((size * 0.092).max(10.0)).tabular_nums();
 
-            let val_w = p.measure(val_font, &self.label);
-            let unit_w = p.measure(unit_font, &self.unit);
-            let total_w = val_w + unit_w + 1.0;
+            let val_w = p.measure(val_font, &self.main_text);
+            let unit_w = p.measure(unit_font, &self.unit_text);
+            let total_w = val_w + unit_w + 2.0;
             let tx = cx - total_w * 0.5;
-            let ty = cy - size * 0.135;
+            // Vertically center the two-line (value + subtext) stack inside the full circle center `cy`.
+            let ty = cy - size * if self.main_text.len() >= 4 { 0.165 } else { 0.195 };
 
-            p.text(val_font, (tx, ty), &self.label, p.theme().foreground);
+            p.text(val_font, (tx, ty), &self.main_text, p.theme().foreground);
             p.text(
                 unit_font,
-                (tx + val_w + 1.0, ty + size * 0.045),
-                &self.unit,
+                (
+                    tx + val_w + 2.0,
+                    ty + size * if self.main_text.len() >= 4 { 0.055 } else { 0.075 },
+                ),
+                &self.unit_text,
                 p.theme().muted_foreground,
             );
 
-            let sub_w = p.measure(sub_font, &self.subtext);
+            let sub_w = p.measure(sub_font, &self.sub_text);
             p.text(
                 sub_font,
-                (cx - sub_w * 0.5, cy + size * 0.145),
-                &self.subtext,
+                (cx - sub_w * 0.5, cy + size * 0.055),
+                &self.sub_text,
                 p.theme().muted_foreground,
             );
         })
     }
 }
 
-/// Clean dual-series vector trend chart with exact 0/25/50/75/100°C ticks and subtle gradient fills.
+/// Monochrome dual-series temperature curve mirroring Qt `HomePage.qml` (`30° / 50° / 70° / 90°`).
 pub struct TelemetryChart<'a> {
     pub cpu: &'a [f32],
     pub gpu: &'a [f32],
     pub max_samples: usize,
-    pub max_y: f32,
-    pub unit: &'a str,
     pub cpu_color: Color,
     pub gpu_color: Color,
     pub grid_color: Color,
@@ -253,106 +190,97 @@ pub struct TelemetryChart<'a> {
 
 impl Widget for TelemetryChart<'_> {
     fn show(self, ui: &mut Ui<'_>) -> Response {
-        ui.canvas(Sizing::FILL, 148.0).pointer_events_none().paint(|p| {
-            let (w, h) = p.size();
-            let pad_l = 36.0;
-            let pad_r = 10.0;
-            let pad_t = 10.0;
-            let pad_b = 20.0;
-            let cw = (w - pad_l - pad_r).max(10.0);
-            let ch = (h - pad_t - pad_b).max(10.0);
-            let base_y = pad_t + ch;
+        ui.canvas(Sizing::FILL, 152.0)
+            .pointer_events_none()
+            .paint(|p| {
+                let (w, h) = p.size();
+                let pad_l = 32.0;
+                let pad_r = 10.0;
+                let pad_t = 10.0;
+                let pad_b = 18.0;
+                let cw = (w - pad_l - pad_r).max(10.0);
+                let ch = (h - pad_t - pad_b).max(10.0);
+                let base_y = pad_t + ch;
 
-            let label_color = p.theme().muted_foreground.alpha(0.75);
-            let label_font = Font::ui(10.5).tabular_nums();
+                let temp_to_y = |val: f32| -> f32 {
+                    let frac = ((val - 20.0) / 85.0).clamp(0.0, 1.0);
+                    pad_t + (1.0 - frac) * ch
+                };
 
-            // Clean quarter ticks (0 / 25 / 50 / 75 / 100)
-            for step in 0..=4 {
-                let frac = step as f32 / 4.0;
-                let y = pad_t + ch * (1.0 - frac);
-                p.line((pad_l, y), (pad_l + cw, y), 1.0, self.grid_color);
-                let val = (self.max_y * frac).round() as u32;
-                let txt = format!("{val}{}", self.unit);
-                let tw = p.measure(label_font, &txt);
-                p.text(label_font, (pad_l - tw - 8.0, y - 5.5), &txt, label_color);
-            }
+                let label_color = p.theme().muted_foreground.alpha(0.8);
+                let label_font = Font::ui(10.0).tabular_nums();
 
-            let draw_series = |p: &mut Painter<'_>, data: &[f32], color: Color| {
-                if data.is_empty() {
-                    return;
-                }
-                let span = self.max_samples.max(2) - 1;
-                let start_slot = span.saturating_sub(data.len().saturating_sub(1));
-
-                let mut pts: Vec<(f32, f32)> = Vec::with_capacity(data.len());
-                for (i, &val) in data.iter().enumerate() {
-                    let slot = start_slot + i;
-                    let x = pad_l + cw * (slot as f32 / span as f32);
-                    let frac = (val / self.max_y).clamp(0.0, 1.0);
-                    let y = pad_t + ch * (1.0 - frac);
-                    pts.push((x, y));
+                for deg in [30, 50, 70, 90] {
+                    let y = temp_to_y(deg as f32);
+                    p.line((pad_l, y), (pad_l + cw, y), 1.0, self.grid_color);
+                    let txt = format!("{deg}°");
+                    let tw = p.measure(label_font, &txt);
+                    p.text(label_font, (pad_l - tw - 6.0, y - 5.0), &txt, label_color);
                 }
 
-                if pts.len() == 1 {
-                    let (lx, ly) = pts[0];
-                    p.rounded(Rect::new(lx - 4.5, ly - 4.5, 9.0, 9.0), 4.5, self.dot_ring);
-                    p.rounded(Rect::new(lx - 3.0, ly - 3.0, 6.0, 6.0), 3.0, color);
-                    return;
-                }
+                let draw_series = |p: &mut Painter<'_>, data: &[f32], color: Color, fill_alpha: f32| {
+                    if data.is_empty() {
+                        return;
+                    }
+                    let span = self.max_samples.max(2) - 1;
+                    let start_slot = span.saturating_sub(data.len().saturating_sub(1));
 
-                let mut line_path = Path::new();
-                build_smooth_path(&mut line_path, &pts);
+                    let mut pts: Vec<(f32, f32)> = Vec::with_capacity(data.len());
+                    for (i, &val) in data.iter().enumerate() {
+                        let slot = start_slot + i;
+                        let x = pad_l + cw * (slot as f32 / span as f32);
+                        pts.push((x, temp_to_y(val)));
+                    }
 
-                let mut area_path = Path::new();
-                build_smooth_path(&mut area_path, &pts);
-                let last = pts[pts.len() - 1];
-                let first = pts[0];
-                area_path.line_to(last.0, base_y);
-                area_path.line_to(first.0, base_y);
-                area_path.close();
+                    if pts.len() == 1 {
+                        let (lx, ly) = pts[0];
+                        p.line((pad_l, ly), (pad_l + cw, ly), 1.0, color.alpha(0.3));
+                        p.rounded(Rect::new(lx - 4.5, ly - 4.5, 9.0, 9.0), 4.5, self.dot_ring);
+                        p.rounded(Rect::new(lx - 3.2, ly - 3.2, 6.4, 6.4), 3.2, color);
+                        return;
+                    }
 
-                let area_rect = Rect::new(first.0, pad_t, (last.0 - first.0).max(1.0), ch);
-                p.fill_path_gradient(
-                    &area_path,
-                    FillRule::NonZero,
-                    GradientShape::Linear(180.0),
-                    &[
-                        ColorStop::new(color.alpha(0.14), 0.0),
-                        ColorStop::new(color.alpha(0.0), 1.0),
-                    ],
-                    area_rect,
-                );
+                    let mut line_path = Path::new();
+                    build_smooth_path(&mut line_path, &pts);
 
-                p.stroke_path(
-                    &line_path,
-                    StrokeStyle::new(2.0)
-                        .cap(LineCap::Round)
-                        .join(LineJoin::Round),
-                    color,
-                );
+                    let mut area_path = Path::new();
+                    build_smooth_path(&mut area_path, &pts);
+                    let last = pts[pts.len() - 1];
+                    let first = pts[0];
+                    area_path.line_to(last.0, base_y);
+                    area_path.line_to(first.0, base_y);
+                    area_path.close();
 
-                // Crisp Apple-style solid dot with thin surface ring
-                p.rounded(
-                    Rect::new(last.0 - 4.5, last.1 - 4.5, 9.0, 9.0),
-                    4.5,
-                    self.dot_ring,
-                );
-                p.rounded(Rect::new(last.0 - 3.0, last.1 - 3.0, 6.0, 6.0), 3.0, color);
-            };
+                    p.fill_path_gradient(
+                        &area_path,
+                        FillRule::NonZero,
+                        GradientShape::Linear(180.0),
+                        &[
+                            ColorStop::new(color.alpha(fill_alpha), 0.0),
+                            ColorStop::new(color.alpha(0.0), 1.0),
+                        ],
+                        Rect::new(first.0, pad_t, (last.0 - first.0).max(1.0), ch),
+                    );
 
-            draw_series(p, self.gpu, self.gpu_color);
-            draw_series(p, self.cpu, self.cpu_color);
+                    p.stroke_path(
+                        &line_path,
+                        StrokeStyle::new(2.0)
+                            .cap(LineCap::Round)
+                            .join(LineJoin::Round),
+                        color,
+                    );
 
-            let caption_font = Font::ui(10.5);
-            let hint = if self.cpu.len() <= 2 {
-                "正在采集样本..."
-            } else {
-                "过去 2 分钟"
-            };
-            p.text(caption_font, (pad_l, h - 13.0), hint, label_color);
-            let now_w = p.measure(caption_font, "现在");
-            p.text(caption_font, (pad_l + cw - now_w, h - 13.0), "现在", label_color);
-        })
+                    p.rounded(
+                        Rect::new(last.0 - 4.5, last.1 - 4.5, 9.0, 9.0),
+                        4.5,
+                        self.dot_ring,
+                    );
+                    p.rounded(Rect::new(last.0 - 3.0, last.1 - 3.0, 6.0, 6.0), 3.0, color);
+                };
+
+                draw_series(p, self.gpu, self.gpu_color, 0.11);
+                draw_series(p, self.cpu, self.cpu_color, 0.16);
+            })
     }
 }
 
@@ -369,7 +297,7 @@ fn build_smooth_path(path: &mut Path, pts: &[(f32, f32)]) {
     }
 }
 
-/// Interactive 10-step CPU or GPU fan curve editor.
+/// Interactive monochrome 10-step CPU / GPU fan curve editor.
 pub struct FanCurveEditor<'a> {
     pub curve: &'a mut FanCurve,
     pub edit_gpu: bool,
@@ -399,7 +327,7 @@ impl Widget for FanCurveEditor<'_> {
             let ch = (h - pad_t - pad_b).max(10.0);
             let base_y = pad_t + ch;
             let font = Font::ui(10.5).tabular_nums();
-            let muted = p.theme().muted_foreground.alpha(0.75);
+            let muted = p.theme().muted_foreground.alpha(0.8);
 
             for g in 0..=4 {
                 let frac = g as f32 / 4.0;
@@ -436,7 +364,7 @@ impl Widget for FanCurveEditor<'_> {
                 FillRule::NonZero,
                 GradientShape::Linear(180.0),
                 &[
-                    ColorStop::new(self.line_color.alpha(0.18), 0.0),
+                    ColorStop::new(self.line_color.alpha(0.14), 0.0),
                     ColorStop::new(self.line_color.alpha(0.0), 1.0),
                 ],
                 Rect::new(pad_l, pad_t, cw, ch),
@@ -465,7 +393,7 @@ impl Widget for FanCurveEditor<'_> {
         });
 
         if response.hovered() {
-            ui.set_cursor(CursorIcon::Pointer);
+            ui.set_cursor(cpui::CursorIcon::Pointer);
         }
 
         if (response.pressed() || response.clicked())
@@ -492,75 +420,77 @@ impl Widget for FanCurveEditor<'_> {
     }
 }
 
-/// Minimalist dark aluminum laptop keyboard RGB preview (MacBook/Magic Keyboard aesthetic).
+/// Laptop keyboard backlight preview (renders physical RGB output on dark chassis).
 pub struct KeyboardPreview {
     pub state: LightState,
 }
 
 impl Widget for KeyboardPreview {
     fn show(self, ui: &mut Ui<'_>) -> Response {
-        ui.canvas(Sizing::FILL, 148.0).pointer_events_none().paint(|p| {
-            let (w, h) = p.size();
-            let chassis_rect = Rect::new(0.0, 0.0, w, h);
-            let mut shell = Path::new();
-            shell.rounded_rect(chassis_rect, 14.0);
-            p.fill_path_gradient(
-                &shell,
-                FillRule::NonZero,
-                GradientShape::Linear(180.0),
-                &[
-                    ColorStop::new(Color::hex(0x1e2024), 0.0),
-                    ColorStop::new(Color::hex(0x141619), 1.0),
-                ],
-                chassis_rect,
-            );
-            p.opaque();
+        ui.canvas(Sizing::FILL, 148.0)
+            .pointer_events_none()
+            .paint(|p| {
+                let (w, h) = p.size();
+                let chassis_rect = Rect::new(0.0, 0.0, w, h);
+                let mut shell = Path::new();
+                shell.rounded_rect(chassis_rect, 14.0);
+                p.fill_path_gradient(
+                    &shell,
+                    FillRule::NonZero,
+                    GradientShape::Linear(180.0),
+                    &[
+                        ColorStop::new(Color::hex(0x1f1f23), 0.0),
+                        ColorStop::new(Color::hex(0x121215), 1.0),
+                    ],
+                    chassis_rect,
+                );
+                p.opaque();
 
-            let brightness = if self.state.enabled {
-                (self.state.brightness_percent.min(100) as f32) / 100.0
-            } else {
-                0.0
-            };
-            let base = rgb(self.state.red, self.state.green, self.state.blue);
-            let rows = [14usize, 14, 13, 12, 8];
-            let pad_x = 24.0;
-            let pad_y = 20.0;
-            let gap = 6.0;
-            let avail_h = h - pad_y * 2.0;
-            let key_h = (avail_h - gap * (rows.len() - 1) as f32) / rows.len() as f32;
+                let brightness = if self.state.enabled {
+                    (self.state.brightness_percent.min(100) as f32) / 100.0
+                } else {
+                    0.0
+                };
+                let base = rgb(self.state.red, self.state.green, self.state.blue);
+                let rows = [14usize, 14, 13, 12, 8];
+                let pad_x = 24.0;
+                let pad_y = 20.0;
+                let gap = 6.0;
+                let avail_h = h - pad_y * 2.0;
+                let key_h = (avail_h - gap * (rows.len() - 1) as f32) / rows.len() as f32;
 
-            for (ri, &cols) in rows.iter().enumerate() {
-                let y = pad_y + ri as f32 * (key_h + gap);
-                let avail_w = w - pad_x * 2.0;
-                let key_w = (avail_w - gap * (cols - 1) as f32) / cols as f32;
-                for ci in 0..cols {
-                    let x = pad_x + ci as f32 * (key_w + gap);
-                    let glow_color = match self.state.effect {
-                        LightEffect::Flow | LightEffect::Wave | LightEffect::GradualChange => {
-                            let phase = (ci as f32 / cols as f32) + (ri as f32 * 0.11);
-                            hsv_to_color((phase * 360.0) % 360.0, 0.80, brightness)
+                for (ri, &cols) in rows.iter().enumerate() {
+                    let y = pad_y + ri as f32 * (key_h + gap);
+                    let avail_w = w - pad_x * 2.0;
+                    let key_w = (avail_w - gap * (cols - 1) as f32) / cols as f32;
+                    for ci in 0..cols {
+                        let x = pad_x + ci as f32 * (key_w + gap);
+                        let glow_color = match self.state.effect {
+                            LightEffect::Flow | LightEffect::Wave | LightEffect::GradualChange => {
+                                let phase = (ci as f32 / cols as f32) + (ri as f32 * 0.11);
+                                hsv_to_color((phase * 360.0) % 360.0, 0.80, brightness)
+                            }
+                            _ => base,
+                        };
+
+                        if brightness > 0.02 {
+                            p.rounded(
+                                Rect::new(x - 1.0, y - 1.0, key_w + 2.0, key_h + 2.0),
+                                5.5,
+                                glow_color.alpha(0.18 * brightness),
+                            );
                         }
-                        _ => base,
-                    };
-
-                    if brightness > 0.02 {
-                        p.rounded(
-                            Rect::new(x - 1.0, y - 1.0, key_w + 2.0, key_h + 2.0),
-                            5.5,
-                            glow_color.alpha(0.18 * brightness),
-                        );
-                    }
-                    p.rounded(Rect::new(x, y, key_w, key_h), 4.5, Color::hex(0x282b30));
-                    if brightness > 0.02 {
-                        p.rounded(
-                            Rect::new(x + 6.0, y + key_h - 4.0, (key_w - 12.0).max(2.0), 1.8),
-                            0.9,
-                            glow_color.alpha(0.88 * brightness),
-                        );
+                        p.rounded(Rect::new(x, y, key_w, key_h), 4.5, Color::hex(0x27272a));
+                        if brightness > 0.02 {
+                            p.rounded(
+                                Rect::new(x + 6.0, y + key_h - 4.0, (key_w - 12.0).max(2.0), 1.8),
+                                0.9,
+                                glow_color.alpha(0.88 * brightness),
+                            );
+                        }
                     }
                 }
-            }
-        })
+            })
     }
 }
 
