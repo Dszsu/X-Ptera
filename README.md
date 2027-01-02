@@ -59,8 +59,8 @@
 
 > [!NOTE]
 > **真机验证情况**（界面、功能与跨平台细节仍在持续迭代完善中）：
-> - **Windows**：核心硬件控制、Qt 6 MD3 界面、跨平台轻量托盘、极简状态浮窗与 WiX 5 `.msi` 安装包已完成真机实测。
-> - **Linux**：Ubuntu 26.04（Linux 7.0）已完成 DKMS 内核驱动、Rust 后端、Qt 6 界面、非 root `udev` 权限及 `.deb` 打包安装全流程真机实测验证。
+> - **Windows**：核心硬件控制、纯 Rust CPUI 一体化界面、无边框窗口、事件驱动系统托盘与外设开关已完成真机实测。
+> - **Linux**：`xptera-wmi` DKMS 内核驱动、Rust 后端与非 root `udev` 规则已完成 Ubuntu 26.04（Linux 7.0）实机验证；纯 Rust CPUI 桌面端与新版 `.deb` 打包配置待进一步实测。
 
 ---
 

@@ -25,29 +25,29 @@ pub type SysEventCallback = std::sync::Arc<dyn Fn(u32, i32) + Send + Sync + 'sta
 #[cfg(target_os = "windows")]
 mod imp {
     use super::{
-        SysEventCallback, SYS_EVENT_BLUETOOTH, SYS_EVENT_ICC, SYS_EVENT_POWER, SYS_EVENT_TOUCHPAD,
+        SYS_EVENT_BLUETOOTH, SYS_EVENT_ICC, SYS_EVENT_POWER, SYS_EVENT_TOUCHPAD, SysEventCallback,
     };
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread::{self, JoinHandle};
-    use windows::core::{IInspectable, GUID, PCWSTR};
     use windows::Devices::Radios::{Radio, RadioKind, RadioState};
     use windows::Foundation::TypedEventHandler;
     use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WIN32_ERROR};
-    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
     use windows::Win32::System::Power::{
-        PowerSettingRegisterNotification, PowerSettingUnregisterNotification,
         DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, POWERBROADCAST_SETTING,
+        PowerSettingRegisterNotification, PowerSettingUnregisterNotification,
     };
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER,
-        HKEY_LOCAL_MACHINE, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME,
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET,
+        REG_NOTIFY_CHANGE_NAME, RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW,
     };
     use windows::Win32::System::Threading::{
-        CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE,
+        CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects,
     };
     use windows::Win32::UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, PBT_POWERSETTINGCHANGE};
+    use windows::core::{GUID, IInspectable, PCWSTR};
 
     // winnt.h GUID_ACDC_POWER_SOURCE {5D3E9A59-E9D5-4B00-A6BD-FF34FF516548}
     const GUID_ACDC_POWER_SOURCE: GUID = GUID::from_u128(0x5d3e9a59_e9d5_4b00_a6bd_ff34ff516548);
@@ -90,15 +90,8 @@ mod imp {
     fn open_notify_key(root: HKEY, subkey: &str) -> Option<HKEY> {
         let wide = to_wide(subkey);
         let mut hkey = HKEY::default();
-        let err = unsafe {
-            RegOpenKeyExW(
-                root,
-                PCWSTR(wide.as_ptr()),
-                Some(0),
-                KEY_NOTIFY,
-                &mut hkey,
-            )
-        };
+        let err =
+            unsafe { RegOpenKeyExW(root, PCWSTR(wide.as_ptr()), Some(0), KEY_NOTIFY, &mut hkey) };
         if err.is_ok() { Some(hkey) } else { None }
     }
 
@@ -337,8 +330,8 @@ mod imp {
 #[cfg(target_os = "linux")]
 mod imp {
     use super::{
-        SysEventCallback, SYS_EVENT_BLUETOOTH, SYS_EVENT_CAMERA, SYS_EVENT_POWER,
-        SYS_EVENT_POWER_RESUME, SYS_EVENT_TOUCHPAD,
+        SYS_EVENT_BLUETOOTH, SYS_EVENT_CAMERA, SYS_EVENT_POWER, SYS_EVENT_POWER_RESUME,
+        SYS_EVENT_TOUCHPAD, SysEventCallback,
     };
     use std::ffi::c_void;
     use std::fs::OpenOptions;
@@ -614,7 +607,12 @@ mod imp {
                         if (fds[idx].revents & POLLIN) != 0 {
                             loop {
                                 let rd = unsafe {
-                                    recv(fd, uev_buf.as_mut_ptr().cast::<c_void>(), uev_buf.len(), 0)
+                                    recv(
+                                        fd,
+                                        uev_buf.as_mut_ptr().cast::<c_void>(),
+                                        uev_buf.len(),
+                                        0,
+                                    )
                                 };
                                 if rd <= 0 {
                                     break;
@@ -706,7 +704,11 @@ mod imp {
     pub fn stop(mut watcher: Box<SysWatcher>) {
         let byte: u8 = 1;
         unsafe {
-            write(watcher.stop_write_fd, (&byte as *const u8).cast::<c_void>(), 1);
+            write(
+                watcher.stop_write_fd,
+                (&byte as *const u8).cast::<c_void>(),
+                1,
+            );
             close(watcher.stop_write_fd);
         }
         if let Some(handle) = watcher.thread.take() {
@@ -718,7 +720,7 @@ mod imp {
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
 mod imp {
     use super::SysEventCallback;
-        pub struct SysWatcher;
+    pub struct SysWatcher;
 
     pub fn start(_: SysEventCallback) -> Option<Box<SysWatcher>> {
         None
@@ -727,4 +729,4 @@ mod imp {
     pub fn stop(_: Box<SysWatcher>) {}
 }
 
-pub use imp::{start, stop, SysWatcher};
+pub use imp::{SysWatcher, start, stop};

@@ -44,7 +44,8 @@ mod imp {
         if unsafe { ChangeDisplaySettingsW(Some(&dm), CDS_TEST) } != DISP_CHANGE_SUCCESSFUL {
             return false;
         }
-        if unsafe { ChangeDisplaySettingsW(Some(&dm), CDS_UPDATEREGISTRY) } != DISP_CHANGE_SUCCESSFUL
+        if unsafe { ChangeDisplaySettingsW(Some(&dm), CDS_UPDATEREGISTRY) }
+            != DISP_CHANGE_SUCCESSFUL
         {
             return false;
         }

@@ -153,14 +153,25 @@ impl Widget for RingGauge {
             let total_w = val_w + unit_w + 2.0;
             let tx = cx - total_w * 0.5;
             // Vertically center the two-line (value + subtext) stack inside the full circle center `cy`.
-            let ty = cy - size * if self.main_text.len() >= 4 { 0.165 } else { 0.195 };
+            let ty = cy
+                - size
+                    * if self.main_text.len() >= 4 {
+                        0.165
+                    } else {
+                        0.195
+                    };
 
             p.text(val_font, (tx, ty), &self.main_text, p.theme().foreground);
             p.text(
                 unit_font,
                 (
                     tx + val_w + 2.0,
-                    ty + size * if self.main_text.len() >= 4 { 0.055 } else { 0.075 },
+                    ty + size
+                        * if self.main_text.len() >= 4 {
+                            0.055
+                        } else {
+                            0.075
+                        },
                 ),
                 &self.unit_text,
                 p.theme().muted_foreground,
@@ -218,65 +229,66 @@ impl Widget for TelemetryChart<'_> {
                     p.text(label_font, (pad_l - tw - 6.0, y - 5.0), &txt, label_color);
                 }
 
-                let draw_series = |p: &mut Painter<'_>, data: &[f32], color: Color, fill_alpha: f32| {
-                    if data.is_empty() {
-                        return;
-                    }
-                    let span = self.max_samples.max(2) - 1;
-                    let start_slot = span.saturating_sub(data.len().saturating_sub(1));
+                let draw_series =
+                    |p: &mut Painter<'_>, data: &[f32], color: Color, fill_alpha: f32| {
+                        if data.is_empty() {
+                            return;
+                        }
+                        let span = self.max_samples.max(2) - 1;
+                        let start_slot = span.saturating_sub(data.len().saturating_sub(1));
 
-                    let mut pts: Vec<(f32, f32)> = Vec::with_capacity(data.len());
-                    for (i, &val) in data.iter().enumerate() {
-                        let slot = start_slot + i;
-                        let x = pad_l + cw * (slot as f32 / span as f32);
-                        pts.push((x, temp_to_y(val)));
-                    }
+                        let mut pts: Vec<(f32, f32)> = Vec::with_capacity(data.len());
+                        for (i, &val) in data.iter().enumerate() {
+                            let slot = start_slot + i;
+                            let x = pad_l + cw * (slot as f32 / span as f32);
+                            pts.push((x, temp_to_y(val)));
+                        }
 
-                    if pts.len() == 1 {
-                        let (lx, ly) = pts[0];
-                        p.line((pad_l, ly), (pad_l + cw, ly), 1.0, color.alpha(0.3));
-                        p.rounded(Rect::new(lx - 4.5, ly - 4.5, 9.0, 9.0), 4.5, self.dot_ring);
-                        p.rounded(Rect::new(lx - 3.2, ly - 3.2, 6.4, 6.4), 3.2, color);
-                        return;
-                    }
+                        if pts.len() == 1 {
+                            let (lx, ly) = pts[0];
+                            p.line((pad_l, ly), (pad_l + cw, ly), 1.0, color.alpha(0.3));
+                            p.rounded(Rect::new(lx - 4.5, ly - 4.5, 9.0, 9.0), 4.5, self.dot_ring);
+                            p.rounded(Rect::new(lx - 3.2, ly - 3.2, 6.4, 6.4), 3.2, color);
+                            return;
+                        }
 
-                    let mut line_path = Path::new();
-                    build_smooth_path(&mut line_path, &pts);
+                        let mut line_path = Path::new();
+                        build_smooth_path(&mut line_path, &pts);
 
-                    let mut area_path = Path::new();
-                    build_smooth_path(&mut area_path, &pts);
-                    let last = pts[pts.len() - 1];
-                    let first = pts[0];
-                    area_path.line_to(last.0, base_y);
-                    area_path.line_to(first.0, base_y);
-                    area_path.close();
+                        let mut area_path = Path::new();
+                        build_smooth_path(&mut area_path, &pts);
+                        let last = pts[pts.len() - 1];
+                        let first = pts[0];
+                        area_path.line_to(last.0, base_y);
+                        area_path.line_to(first.0, base_y);
+                        area_path.close();
 
-                    p.fill_path_gradient(
-                        &area_path,
-                        FillRule::NonZero,
-                        GradientShape::Linear(180.0),
-                        &[
-                            ColorStop::new(color.alpha(fill_alpha), 0.0),
-                            ColorStop::new(color.alpha(0.0), 1.0),
-                        ],
-                        Rect::new(first.0, pad_t, (last.0 - first.0).max(1.0), ch),
-                    );
+                        p.fill_path_gradient(
+                            &area_path,
+                            FillRule::NonZero,
+                            GradientShape::Linear(180.0),
+                            &[
+                                ColorStop::new(color.alpha(fill_alpha), 0.0),
+                                ColorStop::new(color.alpha(0.0), 1.0),
+                            ],
+                            Rect::new(first.0, pad_t, (last.0 - first.0).max(1.0), ch),
+                        );
 
-                    p.stroke_path(
-                        &line_path,
-                        StrokeStyle::new(2.0)
-                            .cap(LineCap::Round)
-                            .join(LineJoin::Round),
-                        color,
-                    );
+                        p.stroke_path(
+                            &line_path,
+                            StrokeStyle::new(2.0)
+                                .cap(LineCap::Round)
+                                .join(LineJoin::Round),
+                            color,
+                        );
 
-                    p.rounded(
-                        Rect::new(last.0 - 4.5, last.1 - 4.5, 9.0, 9.0),
-                        4.5,
-                        self.dot_ring,
-                    );
-                    p.rounded(Rect::new(last.0 - 3.0, last.1 - 3.0, 6.0, 6.0), 3.0, color);
-                };
+                        p.rounded(
+                            Rect::new(last.0 - 4.5, last.1 - 4.5, 9.0, 9.0),
+                            4.5,
+                            self.dot_ring,
+                        );
+                        p.rounded(Rect::new(last.0 - 3.0, last.1 - 3.0, 6.0, 6.0), 3.0, color);
+                    };
 
                 draw_series(p, self.gpu, self.gpu_color, 0.11);
                 draw_series(p, self.cpu, self.cpu_color, 0.16);
@@ -384,11 +396,20 @@ impl Widget for FanCurveEditor<'_> {
             );
 
             for (i, (x, y)) in pts.iter().enumerate() {
-                p.rounded(Rect::new(x - 6.0, y - 6.0, 12.0, 12.0), 6.0, self.line_color);
+                p.rounded(
+                    Rect::new(x - 6.0, y - 6.0, 12.0, 12.0),
+                    6.0,
+                    self.line_color,
+                );
                 p.rounded(Rect::new(x - 3.2, y - 3.2, 6.4, 6.4), 3.2, self.dot_ring);
                 let val_txt = format!("{}", steps_snapshot[i]);
                 let vw = p.measure(font, &val_txt);
-                p.text(font, (x - vw * 0.5, y - 19.0), &val_txt, p.theme().foreground);
+                p.text(
+                    font,
+                    (x - vw * 0.5, y - 19.0),
+                    &val_txt,
+                    p.theme().foreground,
+                );
             }
         });
 
@@ -436,37 +457,37 @@ pub struct WinBtnGlyph {
 
 impl Widget for WinBtnGlyph {
     fn show(self, ui: &mut Ui<'_>) -> Response {
-        ui.canvas(12.0, 12.0)
-            .pointer_events_none()
-            .paint(|p| {
-                let stroke = StrokeStyle::new(1.15).cap(LineCap::Round).join(LineJoin::Round);
-                let mut path = Path::new();
-                match self.kind {
-                    WinBtnKind::Minimize => {
-                        path.move_to(1.5, 6.0).line_to(10.5, 6.0);
-                    }
-                    WinBtnKind::Maximize => {
-                        path.rounded_rect(Rect::new(1.8, 1.8, 8.4, 8.4), 1.4);
-                    }
-                    WinBtnKind::Restore => {
-                        // Back square (top-right offset)
-                        path.move_to(3.8, 3.6)
-                            .line_to(3.8, 2.0)
-                            .line_to(10.2, 2.0)
-                            .line_to(10.2, 8.4)
-                            .line_to(8.6, 8.4);
-                        // Front square
-                        path.rounded_rect(Rect::new(1.8, 3.8, 6.6, 6.6), 1.0);
-                    }
-                    WinBtnKind::Close => {
-                        path.move_to(2.2, 2.2)
-                            .line_to(9.8, 9.8)
-                            .move_to(9.8, 2.2)
-                            .line_to(2.2, 9.8);
-                    }
+        ui.canvas(12.0, 12.0).pointer_events_none().paint(|p| {
+            let stroke = StrokeStyle::new(1.15)
+                .cap(LineCap::Round)
+                .join(LineJoin::Round);
+            let mut path = Path::new();
+            match self.kind {
+                WinBtnKind::Minimize => {
+                    path.move_to(1.5, 6.0).line_to(10.5, 6.0);
                 }
-                p.stroke_path(&path, stroke, self.color);
-            })
+                WinBtnKind::Maximize => {
+                    path.rounded_rect(Rect::new(1.8, 1.8, 8.4, 8.4), 1.4);
+                }
+                WinBtnKind::Restore => {
+                    // Back square (top-right offset)
+                    path.move_to(3.8, 3.6)
+                        .line_to(3.8, 2.0)
+                        .line_to(10.2, 2.0)
+                        .line_to(10.2, 8.4)
+                        .line_to(8.6, 8.4);
+                    // Front square
+                    path.rounded_rect(Rect::new(1.8, 3.8, 6.6, 6.6), 1.0);
+                }
+                WinBtnKind::Close => {
+                    path.move_to(2.2, 2.2)
+                        .line_to(9.8, 9.8)
+                        .move_to(9.8, 2.2)
+                        .line_to(2.2, 9.8);
+                }
+            }
+            p.stroke_path(&path, stroke, self.color);
+        })
     }
 }
 

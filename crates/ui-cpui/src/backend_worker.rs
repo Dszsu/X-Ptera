@@ -218,7 +218,11 @@ fn mode_display_name(mode: PerformanceMode) -> &'static str {
     }
 }
 
-fn run_worker(rx: Receiver<BackendCmd>, tx: Sender<BackendEvent>, waker: Arc<Mutex<Option<Waker>>>) {
+fn run_worker(
+    rx: Receiver<BackendCmd>,
+    tx: Sender<BackendEvent>,
+    waker: Arc<Mutex<Option<Waker>>>,
+) {
     let mut backend_opt: Option<Box<dyn Backend>> = None;
 
     while let Ok(cmd) = rx.recv() {
@@ -229,7 +233,11 @@ fn run_worker(rx: Receiver<BackendCmd>, tx: Sender<BackendEvent>, waker: Arc<Mut
         // Pure-OS device toggle commands do not require EC/WMI backend initialization.
         match cmd {
             BackendCmd::RefreshDeviceToggles => {
-                emit(&tx, &waker, BackendEvent::DeviceToggles(read_device_toggles()));
+                emit(
+                    &tx,
+                    &waker,
+                    BackendEvent::DeviceToggles(read_device_toggles()),
+                );
                 continue;
             }
             BackendCmd::SetBluetooth(v) => {
@@ -244,7 +252,11 @@ fn run_worker(rx: Receiver<BackendCmd>, tx: Sender<BackendEvent>, waker: Arc<Mut
                         },
                     );
                 }
-                emit(&tx, &waker, BackendEvent::DeviceToggles(read_device_toggles()));
+                emit(
+                    &tx,
+                    &waker,
+                    BackendEvent::DeviceToggles(read_device_toggles()),
+                );
                 continue;
             }
             BackendCmd::SetTouchpad(v) => {
@@ -259,7 +271,11 @@ fn run_worker(rx: Receiver<BackendCmd>, tx: Sender<BackendEvent>, waker: Arc<Mut
                         },
                     );
                 }
-                emit(&tx, &waker, BackendEvent::DeviceToggles(read_device_toggles()));
+                emit(
+                    &tx,
+                    &waker,
+                    BackendEvent::DeviceToggles(read_device_toggles()),
+                );
                 continue;
             }
             BackendCmd::SetCamera(v) => {
@@ -274,7 +290,11 @@ fn run_worker(rx: Receiver<BackendCmd>, tx: Sender<BackendEvent>, waker: Arc<Mut
                         },
                     );
                 }
-                emit(&tx, &waker, BackendEvent::DeviceToggles(read_device_toggles()));
+                emit(
+                    &tx,
+                    &waker,
+                    BackendEvent::DeviceToggles(read_device_toggles()),
+                );
                 continue;
             }
             BackendCmd::SetNumLock(v) => {
@@ -289,7 +309,11 @@ fn run_worker(rx: Receiver<BackendCmd>, tx: Sender<BackendEvent>, waker: Arc<Mut
                         },
                     );
                 }
-                emit(&tx, &waker, BackendEvent::DeviceToggles(read_device_toggles()));
+                emit(
+                    &tx,
+                    &waker,
+                    BackendEvent::DeviceToggles(read_device_toggles()),
+                );
                 continue;
             }
             _ => {}
@@ -314,7 +338,11 @@ fn run_worker(rx: Receiver<BackendCmd>, tx: Sender<BackendEvent>, waker: Arc<Mut
 
         let res: Result<(), String> = match cmd {
             BackendCmd::RefreshStatus => {
-                emit(&tx, &waker, BackendEvent::DeviceToggles(read_device_toggles()));
+                emit(
+                    &tx,
+                    &waker,
+                    BackendEvent::DeviceToggles(read_device_toggles()),
+                );
                 push_status(backend.as_ref())
             }
             BackendCmd::PollTelemetry { include_gpu } => backend
@@ -375,20 +403,22 @@ fn run_worker(rx: Receiver<BackendCmd>, tx: Sender<BackendEvent>, waker: Arc<Mut
                 .set_light_state(l)
                 .map_err(|e| e.to_string())
                 .and_then(|_| push_status(backend.as_ref())),
-            BackendCmd::ResetLight => backend
-                .reset_light()
-                .map_err(|e| e.to_string())
-                .and_then(|_| {
-                    emit(
-                        &tx,
-                        &waker,
-                        BackendEvent::Toast {
-                            message: "键盘灯效已恢复默认".into(),
-                            is_error: false,
-                        },
-                    );
-                    push_status(backend.as_ref())
-                }),
+            BackendCmd::ResetLight => {
+                backend
+                    .reset_light()
+                    .map_err(|e| e.to_string())
+                    .and_then(|_| {
+                        emit(
+                            &tx,
+                            &waker,
+                            BackendEvent::Toast {
+                                message: "键盘灯效已恢复默认".into(),
+                                is_error: false,
+                            },
+                        );
+                        push_status(backend.as_ref())
+                    })
+            }
             BackendCmd::SetWinLock(v) => backend
                 .set_win_key_lock(v)
                 .map_err(|e| e.to_string())

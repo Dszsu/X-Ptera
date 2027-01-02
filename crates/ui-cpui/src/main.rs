@@ -16,7 +16,7 @@ use cpui::{
 use cpui_desktop::{Acquired, SingleInstance, Tray, TrayEvent, TrayItem, TrayMenu};
 use xptera_core::{
     BatteryHealthMode, EcSleepState, FanCurve, FanSensitivity, GpuMode, LightEffect, LightState,
-    PerformanceMode, PowerLimits, SystemStatus, TelemetrySnapshot,
+    PerformanceMode, PowerLimits, SystemStatus,
 };
 
 use backend_worker::{BackendCmd, BackendEvent, BackendHandle, DeviceToggles};
@@ -79,7 +79,6 @@ struct XpteraApp {
     tray: Option<Tray>,
     tray_tried: bool,
     start_in_tray: bool,
-    window_visible: bool,
     last_tray_mode: Option<PerformanceMode>,
     last_tray_fn_lock: Option<bool>,
     last_tray_quick_cool: Option<bool>,
@@ -88,7 +87,6 @@ struct XpteraApp {
     page: Page,
     status: Option<SystemStatus>,
     toggles: DeviceToggles,
-    latest_telemetry: Option<TelemetrySnapshot>,
     cpu_temp_hist: VecDeque<f32>,
     gpu_temp_hist: VecDeque<f32>,
     error_banner: Option<String>,
@@ -126,7 +124,6 @@ impl XpteraApp {
             tray: None,
             tray_tried: false,
             start_in_tray,
-            window_visible: !start_in_tray,
             last_tray_mode: None,
             last_tray_fn_lock: None,
             last_tray_quick_cool: None,
@@ -139,7 +136,6 @@ impl XpteraApp {
                 camera: -1,
                 numlock: -1,
             },
-            latest_telemetry: None,
             cpu_temp_hist: VecDeque::with_capacity(HISTORY_LEN),
             gpu_temp_hist: VecDeque::with_capacity(HISTORY_LEN),
             error_banner: None,
@@ -275,9 +271,8 @@ impl XpteraApp {
                         st.performance_mode = t.performance_mode;
                         st.quick_cool = t.quick_cool;
                         st.cpu_telemetry = t.cpu_telemetry;
-                        st.gpu_telemetry = t.gpu_telemetry.clone();
+                        st.gpu_telemetry = t.gpu_telemetry;
                     }
-                    self.latest_telemetry = Some(t);
                 }
                 BackendEvent::DeviceToggles(t) => {
                     self.toggles = t;
@@ -285,7 +280,9 @@ impl XpteraApp {
                 BackendEvent::PowerChanged { ac_online } => {
                     if self.auto_refresh && !self.disp_rates.is_empty() {
                         let ac = ac_online.unwrap_or_else(|| {
-                            self.status.as_ref().is_some_and(|s| s.power_state.ac_online)
+                            self.status
+                                .as_ref()
+                                .is_some_and(|s| s.power_state.ac_online)
                         });
                         let target_hz = if ac {
                             *self.disp_rates.iter().max().unwrap_or(&self.disp_hz)
@@ -349,10 +346,10 @@ impl XpteraApp {
         let menu = TrayMenu::new()
             .item(TrayItem::new("show", "显示主界面"))
             .separator()
-            .item(
-                TrayItem::new("quiet", "静音模式")
-                    .checked(matches!(mode, PerformanceMode::Quiet | PerformanceMode::QuietBattery)),
-            )
+            .item(TrayItem::new("quiet", "静音模式").checked(matches!(
+                mode,
+                PerformanceMode::Quiet | PerformanceMode::QuietBattery
+            )))
             .item(TrayItem::new("balanced", "均衡模式").checked(matches!(
                 mode,
                 PerformanceMode::Balanced | PerformanceMode::BalancedBattery
@@ -379,7 +376,6 @@ impl XpteraApp {
         } else {
             app.focus_window(Window::MAIN);
         }
-        self.window_visible = true;
         self.backend.set_polling_enabled(true);
         self.backend.send(BackendCmd::RefreshStatus);
     }
@@ -499,7 +495,10 @@ impl XpteraApp {
                 let bat_color = if bat_pct < 20 {
                     m.red
                 } else if bat_pct < 50
-                    && self.status.as_ref().is_some_and(|s| !s.power_state.ac_online)
+                    && self
+                        .status
+                        .as_ref()
+                        .is_some_and(|s| !s.power_state.ac_online)
                 {
                     m.amber
                 } else {
@@ -663,7 +662,6 @@ impl XpteraApp {
                         });
                     if cls_r.clicked() {
                         if close_to_tray {
-                            self.window_visible = false;
                             self.backend.set_polling_enabled(false);
                             ui.hide_window();
                         } else {
@@ -801,27 +799,25 @@ impl XpteraApp {
                             .items_center()
                             .rounded(20)
                             .bg(if qc_on { m.cool_blue } else { m.pill_bg })
-                            .hover(|s| {
-                                if qc_on {
-                                    s
-                                } else {
-                                    s.bg(m.surface_high)
-                                }
-                            })
+                            .hover(|s| if qc_on { s } else { s.bg(m.surface_high) })
                             .children_with_response(|ui| {
                                 ui.icon(IconName::Snowflake).size(15).text_color(if qc_on {
                                     Color::hex(0xffffff)
                                 } else {
                                     m.fg_muted
                                 });
-                                ui.text(if qc_on { "强冷运行中" } else { "一键强冷" })
-                                    .text_size(12.5)
-                                    .font_weight(FontWeight(600))
-                                    .text_color(if qc_on {
-                                        Color::hex(0xffffff)
-                                    } else {
-                                        m.fg
-                                    });
+                                ui.text(if qc_on {
+                                    "强冷运行中"
+                                } else {
+                                    "一键强冷"
+                                })
+                                .text_size(12.5)
+                                .font_weight(FontWeight(600))
+                                .text_color(if qc_on {
+                                    Color::hex(0xffffff)
+                                } else {
+                                    m.fg
+                                });
                             });
                         if qc_resp.clicked() {
                             self.backend.send(BackendCmd::SetQuickCool(!qc_on));
@@ -836,10 +832,38 @@ impl XpteraApp {
                     PerformanceMode::Custom => 3,
                 };
                 let modes: [(usize, &str, &str, IconName, Color, bool); 4] = [
-                    (0, "静音", "低噪长续航", IconName::Leaf, Color::hex(0x16a34a), false),
-                    (1, "均衡", "日常全能", IconName::Zap, Color::hex(0x0d9488), false),
-                    (2, "狂暴", "满血游戏", IconName::Flame, Color::hex(0xd97706), true),
-                    (3, "自定义", "功耗与曲线", IconName::Settings, Color::hex(0x6366f1), true),
+                    (
+                        0,
+                        "静音",
+                        "低噪长续航",
+                        IconName::Leaf,
+                        Color::hex(0x16a34a),
+                        false,
+                    ),
+                    (
+                        1,
+                        "均衡",
+                        "日常全能",
+                        IconName::Zap,
+                        Color::hex(0x0d9488),
+                        false,
+                    ),
+                    (
+                        2,
+                        "狂暴",
+                        "满血游戏",
+                        IconName::Flame,
+                        Color::hex(0xd97706),
+                        true,
+                    ),
+                    (
+                        3,
+                        "自定义",
+                        "功耗与曲线",
+                        IconName::Settings,
+                        Color::hex(0x6366f1),
+                        true,
+                    ),
                 ];
 
                 ui.grid_cols(4).w_fill().gap(10).children(|ui| {
@@ -1265,9 +1289,30 @@ impl XpteraApp {
                         });
                     });
 
-                slider_row(ui, m, "SPL 持续功耗", &mut self.draft_limits.spl, 25..=140, "W");
-                slider_row(ui, m, "sPPT 短时功耗", &mut self.draft_limits.sppt, 25..=170, "W");
-                slider_row(ui, m, "fPPT 峰值功耗", &mut self.draft_limits.fppt, 30..=200, "W");
+                slider_row(
+                    ui,
+                    m,
+                    "SPL 持续功耗",
+                    &mut self.draft_limits.spl,
+                    25..=140,
+                    "W",
+                );
+                slider_row(
+                    ui,
+                    m,
+                    "sPPT 短时功耗",
+                    &mut self.draft_limits.sppt,
+                    25..=170,
+                    "W",
+                );
+                slider_row(
+                    ui,
+                    m,
+                    "fPPT 峰值功耗",
+                    &mut self.draft_limits.fppt,
+                    30..=200,
+                    "W",
+                );
 
                 ui.add(HairlineH { color: m.border });
                 ui.row()
@@ -1288,7 +1333,14 @@ impl XpteraApp {
                         }
                     });
                 if self.draft_limits.tjmax_enabled {
-                    slider_row(ui, m, "保护阈值", &mut self.draft_limits.tjmax, 86..=105, "°C");
+                    slider_row(
+                        ui,
+                        m,
+                        "保护阈值",
+                        &mut self.draft_limits.tjmax,
+                        86..=105,
+                        "°C",
+                    );
                 }
             });
 
@@ -1538,8 +1590,7 @@ impl XpteraApp {
                                     self.toast_msg =
                                         Some((format!("刷新率已切换至 {hz} Hz"), false));
                                 } else {
-                                    self.toast_msg =
-                                        Some((format!("切换至 {hz} Hz 失败"), true));
+                                    self.toast_msg = Some((format!("切换至 {hz} Hz 失败"), true));
                                 }
                             }
                         }
@@ -1797,13 +1848,8 @@ impl XpteraApp {
                     if self.toggles.touchpad >= 0 {
                         ui.add(HairlineH { color: m.border });
                         let mut tp = self.toggles.touchpad == 1;
-                        if quick_toggle_row(
-                            ui,
-                            m,
-                            "触摸板开关",
-                            "启用或禁用精确式触摸板",
-                            &mut tp,
-                        ) {
+                        if quick_toggle_row(ui, m, "触摸板开关", "启用或禁用精确式触摸板", &mut tp)
+                        {
                             self.backend.send(BackendCmd::SetTouchpad(tp));
                         }
                     }
@@ -1858,9 +1904,11 @@ impl XpteraApp {
                 });
                 retheme |= ui.switch(&mut self.compact, "紧凑布局").changed();
                 ui.add(HairlineH { color: m.border });
-                ui.text(format_args!("X-Ptera v{APP_VERSION} · 纯 Rust CPU 软渲染控制中心"))
-                    .text_size(11.5)
-                    .text_color(m.fg_subtle);
+                ui.text(format_args!(
+                    "X-Ptera v{APP_VERSION} · 纯 Rust CPU 软渲染控制中心"
+                ))
+                .text_size(11.5)
+                .text_color(m.fg_subtle);
             });
         if retheme {
             let (light, dark) = self.build_themes();
@@ -1955,7 +2003,6 @@ impl App for XpteraApp {
 
     fn close_requested(&mut self, _window: Window) -> bool {
         if self.tray.is_some() {
-            self.window_visible = false;
             self.backend.set_polling_enabled(false);
         }
         true
@@ -2000,7 +2047,10 @@ impl App for XpteraApp {
                 TrayEvent::Menu(id) => match id.as_str() {
                     "show" => self.show_main_window(app),
                     "quiet" => {
-                        let ac = self.status.as_ref().is_some_and(|s| s.power_state.ac_online);
+                        let ac = self
+                            .status
+                            .as_ref()
+                            .is_some_and(|s| s.power_state.ac_online);
                         self.backend.send(BackendCmd::SetMode(if ac {
                             PerformanceMode::Quiet
                         } else {
@@ -2008,7 +2058,10 @@ impl App for XpteraApp {
                         }));
                     }
                     "balanced" => {
-                        let ac = self.status.as_ref().is_some_and(|s| s.power_state.ac_online);
+                        let ac = self
+                            .status
+                            .as_ref()
+                            .is_some_and(|s| s.power_state.ac_online);
                         self.backend.send(BackendCmd::SetMode(if ac {
                             PerformanceMode::Balanced
                         } else {
@@ -2125,13 +2178,7 @@ fn gauge_card(
         });
 }
 
-fn quick_toggle_row(
-    ui: &mut Ui<'_>,
-    m: Mono,
-    title: &str,
-    sub: &str,
-    value: &mut bool,
-) -> bool {
+fn quick_toggle_row(ui: &mut Ui<'_>, m: Mono, title: &str, sub: &str, value: &mut bool) -> bool {
     let mut changed = false;
     ui.row()
         .w_fill()
@@ -2165,8 +2212,15 @@ fn selector_card(
         .p(14)
         .gap(6)
         .rounded(16)
-        .bg(if active { m.surface_high } else { m.surface_low })
-        .border(if active { 1.5 } else { 1.0 }, if active { m.ink } else { m.border })
+        .bg(if active {
+            m.surface_high
+        } else {
+            m.surface_low
+        })
+        .border(
+            if active { 1.5 } else { 1.0 },
+            if active { m.ink } else { m.border },
+        )
         .hover(|s| if active { s } else { s.bg(m.surface_high) })
         .children_with_response(|ui| {
             ui.row()

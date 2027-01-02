@@ -11,24 +11,24 @@
 mod imp {
     use std::ffi::c_void;
     use std::ptr;
-    use windows::core::{GUID, PCWSTR};
     use windows::Devices::Radios::{Radio, RadioKind, RadioState};
     use windows::Win32::Devices::DeviceAndDriverInstallation::{
-        SetupDiChangeState, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo,
-        SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW, SetupDiSetClassInstallParamsW,
         DICS_DISABLE, DICS_ENABLE, DICS_FLAG_GLOBAL, DIF_PROPERTYCHANGE, DIGCF_PRESENT,
-        SPDRP_CONFIGFLAGS, SPDRP_DEVICEDESC, SPDRP_FRIENDLYNAME, SP_CLASSINSTALL_HEADER,
-        SP_DEVINFO_DATA, SP_PROPCHANGE_PARAMS,
+        SP_CLASSINSTALL_HEADER, SP_DEVINFO_DATA, SP_PROPCHANGE_PARAMS, SPDRP_CONFIGFLAGS,
+        SPDRP_DEVICEDESC, SPDRP_FRIENDLYNAME, SetupDiChangeState, SetupDiDestroyDeviceInfoList,
+        SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW,
+        SetupDiSetClassInstallParamsW,
     };
     use windows::Win32::Foundation::{
-        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_CANCELLED,
+        CloseHandle, ERROR_ACCESS_DENIED, ERROR_CANCELLED, GetLastError,
     };
     use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
     use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
     use windows::Win32::UI::Shell::{
-        ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+        SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
     };
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    use windows::core::{GUID, PCWSTR};
 
     const HKEY_CURRENT_USER: isize = -2147483647isize; // 0x80000001
     const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
@@ -240,7 +240,7 @@ mod imp {
     // Reads real Device Manager state without UAC; excludes Windows Hello IR cameras when a
     // standard RGB webcam is present (matching official ControlCenter on YiLong 16X).
     // Toggling attempts direct SetupDiChangeState first (works silently if already elevated),
-    // and falls back to on-demand UAC elevation (`XPtera.exe --set-camera on|off`).
+    // and falls back to on-demand elevation for direct camera toggling.
     fn is_ir_camera_name(name: &str) -> bool {
         let lower = name.to_ascii_lowercase();
         if lower.contains("infrared") || lower.contains("windows hello") {
@@ -523,7 +523,11 @@ mod imp {
     fn uvc_cache_file() -> Option<PathBuf> {
         if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
             if !xdg.is_empty() {
-                return Some(PathBuf::from(xdg).join("xptera").join("uvc_usb_devices.txt"));
+                return Some(
+                    PathBuf::from(xdg)
+                        .join("xptera")
+                        .join("uvc_usb_devices.txt"),
+                );
             }
         }
         std::env::var_os("HOME")
@@ -534,7 +538,11 @@ mod imp {
     fn read_trimmed(path: &Path) -> Option<String> {
         let s = fs::read_to_string(path).ok()?;
         let t = s.trim();
-        if t.is_empty() { None } else { Some(t.to_string()) }
+        if t.is_empty() {
+            None
+        } else {
+            Some(t.to_string())
+        }
     }
 
     fn load_uvc_cache_file() -> Vec<CachedUsbCam> {
@@ -617,7 +625,10 @@ mod imp {
     }
 
     fn find_xinput_touchpad_id() -> Option<String> {
-        let out = Command::new("xinput").args(["list", "--short"]).output().ok()?;
+        let out = Command::new("xinput")
+            .args(["list", "--short"])
+            .output()
+            .ok()?;
         if !out.status.success() {
             return None;
         }
@@ -641,7 +652,11 @@ mod imp {
 
     pub fn get_touchpad() -> i32 {
         if let Ok(out) = Command::new("gsettings")
-            .args(["get", "org.gnome.desktop.peripherals.touchpad", "send-events"])
+            .args([
+                "get",
+                "org.gnome.desktop.peripherals.touchpad",
+                "send-events",
+            ])
             .output()
         {
             if out.status.success() {
@@ -752,7 +767,10 @@ mod imp {
             if let Ok(entries) = fs::read_dir("/sys/bus/usb/devices") {
                 for entry in entries.flatten() {
                     let path = entry.path();
-                    if path.file_name().is_some_and(|n| n.to_string_lossy().contains(':')) {
+                    if path
+                        .file_name()
+                        .is_some_and(|n| n.to_string_lossy().contains(':'))
+                    {
                         continue;
                     }
                     if read_trimmed(&path.join("authorized")).as_deref() != Some("0") {
@@ -904,18 +922,36 @@ mod imp {
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
 mod imp {
-    pub fn get_bluetooth() -> i32 { -1 }
-    pub fn set_bluetooth(_: bool) -> i32 { -1 }
-    pub fn get_touchpad() -> i32 { -1 }
-    pub fn set_touchpad(_: bool) -> i32 { -1 }
-    pub fn get_camera() -> i32 { -1 }
-    pub fn set_camera(_: bool) -> i32 { -1 }
-    pub fn set_camera_direct(_: bool) -> i32 { -1 }
-    pub fn get_numlock() -> i32 { -1 }
-    pub fn set_numlock(_: bool) -> i32 { -1 }
+    pub fn get_bluetooth() -> i32 {
+        -1
+    }
+    pub fn set_bluetooth(_: bool) -> i32 {
+        -1
+    }
+    pub fn get_touchpad() -> i32 {
+        -1
+    }
+    pub fn set_touchpad(_: bool) -> i32 {
+        -1
+    }
+    pub fn get_camera() -> i32 {
+        -1
+    }
+    pub fn set_camera(_: bool) -> i32 {
+        -1
+    }
+    pub fn set_camera_direct(_: bool) -> i32 {
+        -1
+    }
+    pub fn get_numlock() -> i32 {
+        -1
+    }
+    pub fn set_numlock(_: bool) -> i32 {
+        -1
+    }
 }
 
 pub use imp::{
-    get_bluetooth, get_camera, get_numlock, get_touchpad, set_bluetooth,
-    set_camera_direct, set_numlock, set_touchpad,
+    get_bluetooth, get_camera, get_numlock, get_touchpad, set_bluetooth, set_camera_direct,
+    set_numlock, set_touchpad,
 };
