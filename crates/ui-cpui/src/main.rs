@@ -20,7 +20,7 @@ use xptera_core::{
 use backend_worker::{BackendCmd, BackendEvent, BackendHandle};
 use widgets::{
     BrandMark, FanCurveEditor, HairlineH, KeyboardPreview, RingGauge, SlimBar, StatusDot,
-    TelemetryChart, rgb,
+    TelemetryChart, WinBtnGlyph, WinBtnKind, rgb,
 };
 
 const APP_ID: &str = "io.xptera.control-center";
@@ -386,14 +386,15 @@ impl XpteraApp {
             .p(14)
             .gap(6)
             .children(|ui| {
-                // Brand header (matches Main.qml)
+                // Brand header (matches Main.qml) — also acts as window drag area
                 ui.row()
                     .w_fill()
                     .gap(10)
                     .px(6)
-                    .pt(6)
-                    .pb(12)
+                    .pt(12)
+                    .pb(14)
                     .items_center()
+                    .drag_window()
                     .children(|ui| {
                         ui.add(BrandMark {
                             size: 32.0,
@@ -542,6 +543,108 @@ impl XpteraApp {
 
     /// Mirrors Qt `HomePage.qml` 1:1 in pure black / white / gray:
     /// Hero Card (4 mode tiles) + 4 Ring Gauge Cards + Bottom 60/40 (Curve + Quick Toggles).
+    /// Frameless top drag strip with custom self-drawn Minimize / Maximize / Close buttons.
+    fn render_title_bar(&mut self, ui: &mut Ui<'_>, m: Mono) {
+        let is_max = ui.window_maximized();
+        let close_to_tray = self.tray.is_some();
+
+        ui.row()
+            .w_fill()
+            .h(38)
+            .pl(22)
+            .pr(8)
+            .items_center()
+            .justify_between()
+            .children(|ui| {
+                // Draggable left region showing subtle current page name on sub-pages
+                let page_label = match self.page {
+                    Page::Home => "",
+                    Page::Tuning => "性能调校",
+                    Page::Lighting => "键盘灯效",
+                    Page::Display => "显示色彩",
+                    Page::System => "设备系统",
+                };
+                ui.row()
+                    .w_fill()
+                    .h_fill()
+                    .items_center()
+                    .drag_window()
+                    .children(|ui| {
+                        if !page_label.is_empty() {
+                            ui.text(page_label)
+                                .text_size(12.5)
+                                .font_weight(FontWeight(600))
+                                .text_color(m.fg_muted);
+                        }
+                    });
+
+                // Custom top-right caption buttons (rounded minimal pills matching white aesthetic)
+                ui.row().gap(2).items_center().children(|ui| {
+                    // Minimize
+                    let (_, min_r) = ui
+                        .row()
+                        .size(34, 28)
+                        .center()
+                        .rounded(7)
+                        .hover(|s| s.bg(m.hover))
+                        .children_with_response(|ui| {
+                            ui.add(WinBtnGlyph {
+                                kind: WinBtnKind::Minimize,
+                                color: m.fg_muted,
+                            });
+                        });
+                    if min_r.clicked() {
+                        ui.minimize_window();
+                    }
+
+                    // Maximize / Restore
+                    let (_, max_r) = ui
+                        .row()
+                        .size(34, 28)
+                        .center()
+                        .rounded(7)
+                        .hover(|s| s.bg(m.hover))
+                        .children_with_response(|ui| {
+                            ui.add(WinBtnGlyph {
+                                kind: if is_max {
+                                    WinBtnKind::Restore
+                                } else {
+                                    WinBtnKind::Maximize
+                                },
+                                color: m.fg_muted,
+                            });
+                        });
+                    if max_r.clicked() {
+                        ui.set_window_maximized(!is_max);
+                    }
+
+                    // Close (soft red hover wash; hides to tray when tray icon is active)
+                    let close_hover = Color::hex(0xef4444).alpha(0.14);
+                    let (_, cls_r) = ui
+                        .row()
+                        .size(34, 28)
+                        .center()
+                        .rounded(7)
+                        .hover(move |s| s.bg(close_hover))
+                        .children_with_response(|ui| {
+                            ui.add(WinBtnGlyph {
+                                kind: WinBtnKind::Close,
+                                color: m.fg_muted,
+                            });
+                        });
+                    if cls_r.clicked() {
+                        if close_to_tray {
+                            self.window_visible = false;
+                            self.backend.set_polling_enabled(false);
+                            ui.hide_window();
+                        } else {
+                            ui.close_window();
+                        }
+                    }
+                });
+            });
+    }
+
     fn render_home(&mut self, ui: &mut Ui<'_>, m: Mono) {
         let Some(st) = self.status.clone() else {
             ui.column()
@@ -1695,74 +1798,79 @@ impl App for XpteraApp {
         ui.row().fill().gap(0).bg(m.bg).children(|ui| {
             self.render_sidebar(ui, m);
 
-            ui.scroll()
-                .w_fill()
-                .h_fill()
-                .px(22)
-                .py(18)
-                .gap(14)
-                .children(|ui| {
-                    if let Some((msg, is_err)) = self.toast_msg.take() {
-                        if is_err {
-                            ui.toast(msg).tone(Tone::Danger);
-                        } else {
-                            ui.toast(msg).tone(Tone::Neutral);
+            ui.column().w_fill().h_fill().gap(0).children(|ui| {
+                self.render_title_bar(ui, m);
+
+                ui.scroll()
+                    .w_fill()
+                    .h_fill()
+                    .px(22)
+                    .pt(2)
+                    .pb(18)
+                    .gap(14)
+                    .children(|ui| {
+                        if let Some((msg, is_err)) = self.toast_msg.take() {
+                            if is_err {
+                                ui.toast(msg).tone(Tone::Danger);
+                            } else {
+                                ui.toast(msg).tone(Tone::Neutral);
+                            }
                         }
-                    }
 
-                    if self.page != Page::Home {
-                        let title = match self.page {
-                            Page::Home => "主页总览",
-                            Page::Tuning => "性能调校",
-                            Page::Lighting => "键盘灯效",
-                            Page::Display => "显示色彩",
-                            Page::System => "设备系统",
-                        };
-                        ui.row()
-                            .w_fill()
-                            .justify_between()
-                            .items_center()
-                            .children(|ui| {
-                                ui.text(title)
-                                    .text_size(20)
-                                    .font_weight(FontWeight(700))
-                                    .text_color(m.fg);
-                                if ui
-                                    .button("刷新")
-                                    .icon(IconName::Refresh)
-                                    .outline()
-                                    .small()
-                                    .clicked()
-                                {
-                                    self.draft_dirty_init = false;
-                                    self.backend.send(BackendCmd::RefreshStatus);
-                                }
-                            });
-                    }
+                        if self.page != Page::Home {
+                            let title = match self.page {
+                                Page::Home => "主页总览",
+                                Page::Tuning => "性能调校",
+                                Page::Lighting => "键盘灯效",
+                                Page::Display => "显示色彩",
+                                Page::System => "设备系统",
+                            };
+                            ui.row()
+                                .w_fill()
+                                .justify_between()
+                                .items_center()
+                                .children(|ui| {
+                                    ui.text(title)
+                                        .text_size(20)
+                                        .font_weight(FontWeight(700))
+                                        .text_color(m.fg);
+                                    if ui
+                                        .button("刷新")
+                                        .icon(IconName::Refresh)
+                                        .outline()
+                                        .small()
+                                        .clicked()
+                                    {
+                                        self.draft_dirty_init = false;
+                                        self.backend.send(BackendCmd::RefreshStatus);
+                                    }
+                                });
+                        }
 
-                    if let Some(err) = self.error_banner.clone() {
-                        ui.row()
-                            .w_fill()
-                            .px(14)
-                            .py(10)
-                            .gap(8)
-                            .items_center()
-                            .rounded(12)
-                            .bg(m.pill_bg)
-                            .children(|ui| {
-                                ui.icon(IconName::Alert).size(15).text_color(m.fg);
-                                ui.text(err).text_size(12).text_color(m.fg);
-                            });
-                    }
+                        if let Some(err) = self.error_banner.clone() {
+                            ui.row()
+                                .w_fill()
+                                .px(14)
+                                .py(10)
+                                .gap(8)
+                                .items_center()
+                                .rounded(12)
+                                .bg(m.pill_bg)
+                                .children(|ui| {
+                                    ui.icon(IconName::Alert).size(15).text_color(m.fg);
+                                    ui.text(err).text_size(12).text_color(m.fg);
+                                });
+                        }
 
-                    match self.page {
-                        Page::Home => self.render_home(ui, m),
-                        Page::Tuning => self.render_tuning(ui, m),
-                        Page::Lighting => self.render_lighting(ui, m),
-                        Page::Display => self.render_display(ui, m),
-                        Page::System => self.render_system(ui, m),
-                    }
-                });
+                        match self.page {
+                            Page::Home => self.render_home(ui, m),
+                            Page::Tuning => self.render_tuning(ui, m),
+                            Page::Lighting => self.render_lighting(ui, m),
+                            Page::Display => self.render_display(ui, m),
+                            Page::System => self.render_system(ui, m),
+                        }
+                    });
+            });
         });
     }
 
@@ -2059,6 +2167,7 @@ fn main_window_options((light, dark): (Theme, Theme)) -> Options {
         .app_id(APP_ID)
         .size(1140, 760)
         .min_size(940, 640)
+        .decorations(false)
         .icon(tray_icon::app_bitmap())
         .themes(light, dark)
 }

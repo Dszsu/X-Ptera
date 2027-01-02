@@ -420,6 +420,56 @@ impl Widget for FanCurveEditor<'_> {
     }
 }
 
+/// Crisp vector caption-button glyphs for the custom frameless title bar.
+#[derive(Clone, Copy)]
+pub enum WinBtnKind {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+pub struct WinBtnGlyph {
+    pub kind: WinBtnKind,
+    pub color: Color,
+}
+
+impl Widget for WinBtnGlyph {
+    fn show(self, ui: &mut Ui<'_>) -> Response {
+        ui.canvas(12.0, 12.0)
+            .pointer_events_none()
+            .paint(|p| {
+                let stroke = StrokeStyle::new(1.15).cap(LineCap::Round).join(LineJoin::Round);
+                let mut path = Path::new();
+                match self.kind {
+                    WinBtnKind::Minimize => {
+                        path.move_to(1.5, 6.0).line_to(10.5, 6.0);
+                    }
+                    WinBtnKind::Maximize => {
+                        path.rounded_rect(Rect::new(1.8, 1.8, 8.4, 8.4), 1.4);
+                    }
+                    WinBtnKind::Restore => {
+                        // Back square (top-right offset)
+                        path.move_to(3.8, 3.6)
+                            .line_to(3.8, 2.0)
+                            .line_to(10.2, 2.0)
+                            .line_to(10.2, 8.4)
+                            .line_to(8.6, 8.4);
+                        // Front square
+                        path.rounded_rect(Rect::new(1.8, 3.8, 6.6, 6.6), 1.0);
+                    }
+                    WinBtnKind::Close => {
+                        path.move_to(2.2, 2.2)
+                            .line_to(9.8, 9.8)
+                            .move_to(9.8, 2.2)
+                            .line_to(2.2, 9.8);
+                    }
+                }
+                p.stroke_path(&path, stroke, self.color);
+            })
+    }
+}
+
 /// Laptop keyboard backlight preview (renders physical RGB output on dark chassis).
 pub struct KeyboardPreview {
     pub state: LightState,
