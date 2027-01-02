@@ -1,0 +1,25 @@
+[package]
+name = "xptera-ui-cpui"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "x-ptera"
+path = "src/main.rs"
+
+[dependencies]
+cpui = "0.5.0"
+cpui-icons = "0.5.0"
+cpui-desktop = "0.5.0"
+xptera-core = { path = "../core" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+xptera-backend-windows = { path = "../backend-windows" }
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Gdi",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+xptera-backend-linux = { path = "../backend-linux" }
