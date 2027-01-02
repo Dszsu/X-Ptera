@@ -10,8 +10,24 @@ use xptera_core::{
     PerformanceMode, PowerLimits, SystemStatus, TelemetrySnapshot,
 };
 
+use crate::sysctrl;
+use crate::syswatch::{
+    self, SYS_EVENT_BLUETOOTH, SYS_EVENT_CAMERA, SYS_EVENT_POWER, SYS_EVENT_POWER_RESUME,
+    SYS_EVENT_TOUCHPAD, SysWatcher,
+};
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DeviceToggles {
+    /// -1 = unsupported / unavailable, 0 = off, 1 = on
+    pub bluetooth: i32,
+    pub touchpad: i32,
+    pub camera: i32,
+    pub numlock: i32,
+}
+
 pub enum BackendCmd {
     RefreshStatus,
+    RefreshDeviceToggles,
     PollTelemetry { include_gpu: bool },
     SetMode(PerformanceMode),
     SetQuickCool(bool),
@@ -27,12 +43,18 @@ pub enum BackendCmd {
     SetBatteryHealth(BatteryHealthMode),
     SetGpuMode(GpuMode),
     SetEcSleep(EcSleepState),
+    SetBluetooth(bool),
+    SetTouchpad(bool),
+    SetCamera(bool),
+    SetNumLock(bool),
     Shutdown,
 }
 
 pub enum BackendEvent {
     Status(SystemStatus),
     Telemetry(TelemetrySnapshot),
+    DeviceToggles(DeviceToggles),
+    PowerChanged { ac_online: Option<bool> },
     Toast { message: String, is_error: bool },
     Error(String),
 }
@@ -42,6 +64,7 @@ pub struct BackendHandle {
     rx: Receiver<BackendEvent>,
     waker: Arc<Mutex<Option<Waker>>>,
     polling_enabled: Arc<AtomicBool>,
+    sys_watcher: Option<Box<SysWatcher>>,
 }
 
 impl BackendHandle {
@@ -52,12 +75,13 @@ impl BackendHandle {
         let polling_enabled = Arc::new(AtomicBool::new(initial_polling));
 
         let worker_waker = Arc::clone(&waker);
+        let worker_ev_tx = ev_tx.clone();
         thread::Builder::new()
             .name("xptera-backend".into())
-            .spawn(move || run_worker(cmd_rx, ev_tx, worker_waker))
+            .spawn(move || run_worker(cmd_rx, worker_ev_tx, worker_waker))
             .expect("spawn backend worker thread");
 
-        // Dedicated lightweight tick sender that only wakes the backend when polling is enabled.
+        // Lightweight tick thread: sleeps cleanly and only polls hardware when window is visible.
         let tick_tx = cmd_tx.clone();
         let tick_poll = Arc::clone(&polling_enabled);
         thread::Builder::new()
@@ -76,11 +100,46 @@ impl BackendHandle {
             })
             .expect("spawn telemetry tick thread");
 
+        // Event-driven OS watcher (zero polling, 0% idle CPU) for Bluetooth, TouchPad, Camera, Power.
+        let watch_cmd_tx = cmd_tx.clone();
+        let watch_ev_tx = ev_tx;
+        let watch_waker = Arc::clone(&waker);
+        let sys_watcher = syswatch::start(Arc::new(move |kind, value| match kind {
+            SYS_EVENT_BLUETOOTH | SYS_EVENT_TOUCHPAD | SYS_EVENT_CAMERA => {
+                let _ = watch_cmd_tx.send(BackendCmd::RefreshDeviceToggles);
+            }
+            SYS_EVENT_POWER => {
+                let ac = if value == 1 {
+                    Some(true)
+                } else if value == 0 {
+                    Some(false)
+                } else {
+                    None
+                };
+                emit(
+                    &watch_ev_tx,
+                    &watch_waker,
+                    BackendEvent::PowerChanged { ac_online: ac },
+                );
+                let _ = watch_cmd_tx.send(BackendCmd::RefreshStatus);
+            }
+            SYS_EVENT_POWER_RESUME => {
+                emit(
+                    &watch_ev_tx,
+                    &watch_waker,
+                    BackendEvent::PowerChanged { ac_online: None },
+                );
+                let _ = watch_cmd_tx.send(BackendCmd::RefreshStatus);
+            }
+            _ => {}
+        }));
+
         Self {
             tx: cmd_tx,
             rx: ev_rx,
             waker,
             polling_enabled,
+            sys_watcher,
         }
     }
 
@@ -106,6 +165,9 @@ impl BackendHandle {
 impl Drop for BackendHandle {
     fn drop(&mut self) {
         self.polling_enabled.store(false, Ordering::Relaxed);
+        if let Some(w) = self.sys_watcher.take() {
+            syswatch::stop(w);
+        }
         let _ = self.tx.send(BackendCmd::Shutdown);
     }
 }
@@ -116,6 +178,15 @@ fn emit(tx: &Sender<BackendEvent>, waker: &Arc<Mutex<Option<Waker>>>, ev: Backen
         && let Some(w) = guard.as_ref()
     {
         w.wake();
+    }
+}
+
+fn read_device_toggles() -> DeviceToggles {
+    DeviceToggles {
+        bluetooth: sysctrl::get_bluetooth(),
+        touchpad: sysctrl::get_touchpad(),
+        camera: sysctrl::get_camera(),
+        numlock: sysctrl::get_numlock(),
     }
 }
 
@@ -141,7 +212,7 @@ fn open_backend() -> Result<Box<dyn Backend>, String> {
 fn mode_display_name(mode: PerformanceMode) -> &'static str {
     match mode {
         PerformanceMode::Quiet | PerformanceMode::QuietBattery => "静音模式",
-        PerformanceMode::Balanced | PerformanceMode::BalancedBattery => "平衡模式",
+        PerformanceMode::Balanced | PerformanceMode::BalancedBattery => "均衡模式",
         PerformanceMode::Performance => "狂暴模式",
         PerformanceMode::Custom => "自定义模式",
     }
@@ -154,6 +225,76 @@ fn run_worker(rx: Receiver<BackendCmd>, tx: Sender<BackendEvent>, waker: Arc<Mut
         if matches!(cmd, BackendCmd::Shutdown) {
             break;
         }
+
+        // Pure-OS device toggle commands do not require EC/WMI backend initialization.
+        match cmd {
+            BackendCmd::RefreshDeviceToggles => {
+                emit(&tx, &waker, BackendEvent::DeviceToggles(read_device_toggles()));
+                continue;
+            }
+            BackendCmd::SetBluetooth(v) => {
+                let rc = sysctrl::set_bluetooth(v);
+                if rc != 0 {
+                    emit(
+                        &tx,
+                        &waker,
+                        BackendEvent::Toast {
+                            message: "切换蓝牙状态失败".into(),
+                            is_error: true,
+                        },
+                    );
+                }
+                emit(&tx, &waker, BackendEvent::DeviceToggles(read_device_toggles()));
+                continue;
+            }
+            BackendCmd::SetTouchpad(v) => {
+                let rc = sysctrl::set_touchpad(v);
+                if rc != 0 {
+                    emit(
+                        &tx,
+                        &waker,
+                        BackendEvent::Toast {
+                            message: "切换触摸板状态失败".into(),
+                            is_error: true,
+                        },
+                    );
+                }
+                emit(&tx, &waker, BackendEvent::DeviceToggles(read_device_toggles()));
+                continue;
+            }
+            BackendCmd::SetCamera(v) => {
+                let rc = sysctrl::set_camera_direct(v);
+                if rc != 0 {
+                    emit(
+                        &tx,
+                        &waker,
+                        BackendEvent::Toast {
+                            message: "切换摄像头状态失败".into(),
+                            is_error: true,
+                        },
+                    );
+                }
+                emit(&tx, &waker, BackendEvent::DeviceToggles(read_device_toggles()));
+                continue;
+            }
+            BackendCmd::SetNumLock(v) => {
+                let rc = sysctrl::set_numlock(v);
+                if rc != 0 {
+                    emit(
+                        &tx,
+                        &waker,
+                        BackendEvent::Toast {
+                            message: "切换 NumLock 状态失败".into(),
+                            is_error: true,
+                        },
+                    );
+                }
+                emit(&tx, &waker, BackendEvent::DeviceToggles(read_device_toggles()));
+                continue;
+            }
+            _ => {}
+        }
+
         if backend_opt.is_none() {
             match open_backend() {
                 Ok(b) => backend_opt = Some(b),
@@ -172,7 +313,10 @@ fn run_worker(rx: Receiver<BackendCmd>, tx: Sender<BackendEvent>, waker: Arc<Mut
         };
 
         let res: Result<(), String> = match cmd {
-            BackendCmd::RefreshStatus => push_status(backend.as_ref()),
+            BackendCmd::RefreshStatus => {
+                emit(&tx, &waker, BackendEvent::DeviceToggles(read_device_toggles()));
+                push_status(backend.as_ref())
+            }
             BackendCmd::PollTelemetry { include_gpu } => backend
                 .telemetry_with_options(include_gpu)
                 .map(|t| emit(&tx, &waker, BackendEvent::Telemetry(t)))
@@ -283,7 +427,12 @@ fn run_worker(rx: Receiver<BackendCmd>, tx: Sender<BackendEvent>, waker: Arc<Mut
                 .set_ec_sleep(s)
                 .map_err(|e| e.to_string())
                 .and_then(|_| push_status(backend.as_ref())),
-            BackendCmd::Shutdown => break,
+            BackendCmd::Shutdown
+            | BackendCmd::RefreshDeviceToggles
+            | BackendCmd::SetBluetooth(_)
+            | BackendCmd::SetTouchpad(_)
+            | BackendCmd::SetCamera(_)
+            | BackendCmd::SetNumLock(_) => break,
         };
 
         if let Err(err) = res {

@@ -2,6 +2,8 @@
 
 mod backend_worker;
 mod display;
+mod sysctrl;
+mod syswatch;
 mod tray_icon;
 mod widgets;
 
@@ -17,7 +19,7 @@ use xptera_core::{
     PerformanceMode, PowerLimits, SystemStatus, TelemetrySnapshot,
 };
 
-use backend_worker::{BackendCmd, BackendEvent, BackendHandle};
+use backend_worker::{BackendCmd, BackendEvent, BackendHandle, DeviceToggles};
 use widgets::{
     BrandMark, FanCurveEditor, HairlineH, KeyboardPreview, RingGauge, SlimBar, StatusDot,
     TelemetryChart, WinBtnGlyph, WinBtnKind, rgb,
@@ -85,6 +87,7 @@ struct XpteraApp {
     backend: BackendHandle,
     page: Page,
     status: Option<SystemStatus>,
+    toggles: DeviceToggles,
     latest_telemetry: Option<TelemetrySnapshot>,
     cpu_temp_hist: VecDeque<f32>,
     gpu_temp_hist: VecDeque<f32>,
@@ -130,6 +133,12 @@ impl XpteraApp {
             backend,
             page: Page::Home,
             status: None,
+            toggles: DeviceToggles {
+                bluetooth: -1,
+                touchpad: -1,
+                camera: -1,
+                numlock: -1,
+            },
             latest_telemetry: None,
             cpu_temp_hist: VecDeque::with_capacity(HISTORY_LEN),
             gpu_temp_hist: VecDeque::with_capacity(HISTORY_LEN),
@@ -269,6 +278,24 @@ impl XpteraApp {
                         st.gpu_telemetry = t.gpu_telemetry.clone();
                     }
                     self.latest_telemetry = Some(t);
+                }
+                BackendEvent::DeviceToggles(t) => {
+                    self.toggles = t;
+                }
+                BackendEvent::PowerChanged { ac_online } => {
+                    if self.auto_refresh && !self.disp_rates.is_empty() {
+                        let ac = ac_online.unwrap_or_else(|| {
+                            self.status.as_ref().is_some_and(|s| s.power_state.ac_online)
+                        });
+                        let target_hz = if ac {
+                            *self.disp_rates.iter().max().unwrap_or(&self.disp_hz)
+                        } else {
+                            *self.disp_rates.iter().min().unwrap_or(&self.disp_hz)
+                        };
+                        if target_hz != self.disp_hz && display::set_refresh_rate(target_hz) {
+                            self.disp_hz = target_hz;
+                        }
+                    }
                 }
                 BackendEvent::Toast { message, is_error } => {
                     self.toast_msg = Some((message, is_error));
@@ -471,7 +498,9 @@ impl XpteraApp {
                     .unwrap_or(0);
                 let bat_color = if bat_pct < 20 {
                     m.red
-                } else if bat_pct < 50 && self.status.as_ref().is_some_and(|s| !s.power_state.ac_online) {
+                } else if bat_pct < 50
+                    && self.status.as_ref().is_some_and(|s| !s.power_state.ac_online)
+                {
                     m.amber
                 } else {
                     m.green
@@ -483,7 +512,7 @@ impl XpteraApp {
                         .items_center()
                         .children(|ui| {
                             ui.row().gap(6).items_center().children(|ui| {
-                                ui.icon(pwr_icon).size(13.5).text_color(bat_color);
+                                ui.icon(pwr_icon).size(13.5).text_color(m.fg_muted);
                                 ui.text(pwr_txt).text_size(11.5).text_color(m.fg_muted);
                             });
                             ui.text(format_args!("{bat_pct}%"))
@@ -700,7 +729,7 @@ impl XpteraApp {
                                     .font_weight(FontWeight(700))
                                     .text_color(m.fg);
 
-                                // Power source pill
+                                // Power source pill (neutral light-gray pill with subtle semantic icon only)
                                 let pwr_color = if !st.power_state.ac_online {
                                     m.amber
                                 } else if st.power_state.charge_mode {
@@ -714,7 +743,7 @@ impl XpteraApp {
                                     .gap(5)
                                     .items_center()
                                     .rounded(12)
-                                    .bg(pwr_color.alpha(if m.is_dark { 0.16 } else { 0.10 }))
+                                    .bg(m.pill_bg)
                                     .children(|ui| {
                                         ui.icon(pwr_icon).size(13).text_color(pwr_color);
                                         ui.text(format_args!(
@@ -723,7 +752,7 @@ impl XpteraApp {
                                         ))
                                         .text_size(11)
                                         .font_weight(FontWeight(600))
-                                        .text_color(pwr_color);
+                                        .text_color(m.fg);
                                     });
 
                                 // GPU MUX pill
@@ -762,7 +791,7 @@ impl XpteraApp {
                             ui.text(sub).text_size(11.5).text_color(m.fg_muted);
                         });
 
-                        // Quick Cool button (icy blue semantic accent)
+                        // Quick Cool button (neutral light gray at rest; icy blue only when active)
                         let qc_on = st.quick_cool;
                         let (_, qc_resp) = ui
                             .row()
@@ -776,14 +805,14 @@ impl XpteraApp {
                                 if qc_on {
                                     s
                                 } else {
-                                    s.bg(m.cool_blue.alpha(0.12))
+                                    s.bg(m.surface_high)
                                 }
                             })
                             .children_with_response(|ui| {
                                 ui.icon(IconName::Snowflake).size(15).text_color(if qc_on {
                                     Color::hex(0xffffff)
                                 } else {
-                                    m.cool_blue
+                                    m.fg_muted
                                 });
                                 ui.text(if qc_on { "强冷运行中" } else { "一键强冷" })
                                     .text_size(12.5)
@@ -799,7 +828,7 @@ impl XpteraApp {
                         }
                     });
 
-                // 4 Performance Mode Tiles: white/light-gray at rest, semantic color when active
+                // 4 Performance Mode Tiles: calm neutral gray at rest, understated color only on active
                 let cur_slot = match st.performance_mode {
                     PerformanceMode::Quiet | PerformanceMode::QuietBattery => 0usize,
                     PerformanceMode::Balanced | PerformanceMode::BalancedBattery => 1,
@@ -809,8 +838,8 @@ impl XpteraApp {
                 let modes: [(usize, &str, &str, IconName, Color, bool); 4] = [
                     (0, "静音", "低噪长续航", IconName::Leaf, Color::hex(0x16a34a), false),
                     (1, "均衡", "日常全能", IconName::Zap, Color::hex(0x0d9488), false),
-                    (2, "狂暴", "满血游戏", IconName::Flame, Color::hex(0xea580c), true),
-                    (3, "自定义", "功耗与曲线", IconName::Settings, Color::hex(0x7c3aed), true),
+                    (2, "狂暴", "满血游戏", IconName::Flame, Color::hex(0xd97706), true),
+                    (3, "自定义", "功耗与曲线", IconName::Settings, Color::hex(0x6366f1), true),
                 ];
 
                 ui.grid_cols(4).w_fill().gap(10).children(|ui| {
@@ -818,12 +847,12 @@ impl XpteraApp {
                         let selected = cur_slot == slot;
                         let disabled = needs_ac && !ac_full;
                         let tile_bg = if selected {
-                            accent_col.alpha(if m.is_dark { 0.14 } else { 0.06 })
+                            m.surface_high
                         } else {
                             m.surface_low
                         };
                         let tile_border = if selected {
-                            accent_col.alpha(0.65)
+                            accent_col.alpha(0.55)
                         } else {
                             m.border
                         };
@@ -833,7 +862,7 @@ impl XpteraApp {
                         } else if disabled {
                             m.fg_subtle
                         } else {
-                            accent_col
+                            m.fg_muted
                         };
                         let text_fg = if disabled { m.fg_subtle } else { m.fg };
 
@@ -1754,6 +1783,56 @@ impl XpteraApp {
                     ) {
                         self.backend.send(BackendCmd::SetFnLock(fn_lock));
                     }
+                    ui.add(HairlineH { color: m.border });
+                    let mut numlock = self.toggles.numlock == 1;
+                    if quick_toggle_row(
+                        ui,
+                        m,
+                        "数字键盘锁定（NumLock）",
+                        "快速切换右侧数字小键盘输入状态",
+                        &mut numlock,
+                    ) {
+                        self.backend.send(BackendCmd::SetNumLock(numlock));
+                    }
+                    if self.toggles.touchpad >= 0 {
+                        ui.add(HairlineH { color: m.border });
+                        let mut tp = self.toggles.touchpad == 1;
+                        if quick_toggle_row(
+                            ui,
+                            m,
+                            "触摸板开关",
+                            "启用或禁用精确式触摸板",
+                            &mut tp,
+                        ) {
+                            self.backend.send(BackendCmd::SetTouchpad(tp));
+                        }
+                    }
+                    if self.toggles.bluetooth >= 0 {
+                        ui.add(HairlineH { color: m.border });
+                        let mut bt = self.toggles.bluetooth == 1;
+                        if quick_toggle_row(
+                            ui,
+                            m,
+                            "蓝牙开关",
+                            "通过系统原生无线电接口开关本机蓝牙模块",
+                            &mut bt,
+                        ) {
+                            self.backend.send(BackendCmd::SetBluetooth(bt));
+                        }
+                    }
+                    if self.toggles.camera >= 0 {
+                        ui.add(HairlineH { color: m.border });
+                        let mut cam = self.toggles.camera == 1;
+                        if quick_toggle_row(
+                            ui,
+                            m,
+                            "网络摄像头",
+                            "启用或禁用本机摄像头硬件",
+                            &mut cam,
+                        ) {
+                            self.backend.send(BackendCmd::SetCamera(cam));
+                        }
+                    }
                 });
         }
 
@@ -2002,9 +2081,9 @@ fn gauge_card(
                             .size(26, 26)
                             .center()
                             .rounded(8)
-                            .bg(ring_color.alpha(if m.is_dark { 0.18 } else { 0.10 }))
+                            .bg(m.pill_bg)
                             .children(|ui| {
-                                ui.icon(icon).size(14).text_color(ring_color);
+                                ui.icon(icon).size(14).text_color(m.fg_muted);
                             });
                         ui.text(title)
                             .text_size(12.5)
@@ -2014,9 +2093,9 @@ fn gauge_card(
                     if let Some(rt) = right_text {
                         ui.text(rt)
                             .text_size(11)
-                            .font_weight(FontWeight(700))
+                            .font_weight(FontWeight(600))
                             .tabular_nums(true)
-                            .text_color(ring_color);
+                            .text_color(m.fg_muted);
                     }
                 });
 

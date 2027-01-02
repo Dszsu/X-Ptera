@@ -1,3 +1,4 @@
+#![allow(unsafe_op_in_unsafe_fn, dead_code)]
 //! Event-driven OS hardware, display & power-source watcher (zero polling, 0% idle CPU):
 //! - Windows:
 //!   - Bluetooth: native WinRT `Windows.Devices.Radios.Radio::StateChanged`
@@ -7,8 +8,6 @@
 //! - Linux:
 //!   - Bluetooth: kernel `/dev/rfkill` event stream via `poll()` (zero external processes)
 //!   - Power source (AC/Battery): `NETLINK_KOBJECT_UEVENT` (`power_supply`) via `poll()`
-
-use std::ffi::c_void;
 
 pub const SYS_EVENT_BLUETOOTH: u32 = 1;
 #[allow(dead_code)]
@@ -21,7 +20,7 @@ pub const SYS_EVENT_POWER: u32 = 5;
 #[allow(dead_code)]
 pub const SYS_EVENT_POWER_RESUME: u32 = 6;
 
-pub type SysEventCallback = extern "C" fn(kind: u32, value: i32, user_data: *mut c_void);
+pub type SysEventCallback = std::sync::Arc<dyn Fn(u32, i32) + Send + Sync + 'static>;
 
 #[cfg(target_os = "windows")]
 mod imp {
@@ -55,7 +54,6 @@ mod imp {
 
     struct PowerNotifyCtx {
         callback: SysEventCallback,
-        user_raw: usize,
         active: Arc<AtomicBool>,
     }
 
@@ -75,7 +73,7 @@ mod imp {
         if pbs.DataLength >= 4 {
             let raw = std::ptr::read_unaligned(pbs.Data.as_ptr() as *const u32);
             let ac_online = if raw == 0 { 1 } else { 0 };
-            (ctx.callback)(SYS_EVENT_POWER, ac_online, ctx.user_raw as *mut c_void);
+            (ctx.callback)(SYS_EVENT_POWER, ac_online);
         }
         0
     }
@@ -104,10 +102,9 @@ mod imp {
         if err.is_ok() { Some(hkey) } else { None }
     }
 
-    pub fn start(callback: SysEventCallback, user_data: *mut c_void) -> Option<Box<SysWatcher>> {
+    pub fn start(callback: SysEventCallback) -> Option<Box<SysWatcher>> {
         let stop_handle = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.ok()?;
         let stop_raw = stop_handle.0 as isize;
-        let user_raw = user_data as usize;
 
         let thread = thread::Builder::new()
             .name("xptera-syswatch".into())
@@ -122,16 +119,13 @@ mod imp {
                             for i in 0..len {
                                 if let Ok(radio) = radios.GetAt(i) {
                                     if radio.Kind().ok() == Some(RadioKind::Bluetooth) {
+                                        let cb_bt = callback.clone();
                                         let handler = TypedEventHandler::<Radio, IInspectable>::new(
                                             move |sender, _| {
                                                 if let Some(r) = sender.as_ref() {
                                                     if let Ok(st) = r.State() {
                                                         let val = if st == RadioState::On { 1 } else { 0 };
-                                                        callback(
-                                                            SYS_EVENT_BLUETOOTH,
-                                                            val,
-                                                            user_raw as *mut c_void,
-                                                        );
+                                                        cb_bt(SYS_EVENT_BLUETOOTH, val);
                                                     }
                                                 }
                                                 Ok(())
@@ -223,8 +217,7 @@ mod imp {
                 // 4. AC/Battery power-source notification (fires even when GUI is minimized/in --tray)
                 let pwr_active = Arc::new(AtomicBool::new(true));
                 let pwr_ctx = Box::into_raw(Box::new(PowerNotifyCtx {
-                    callback,
-                    user_raw,
+                    callback: callback.clone(),
                     active: Arc::clone(&pwr_active),
                 }));
                 let mut pwr_sub = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
@@ -273,17 +266,17 @@ mod imp {
                     let idx = wait.0.wrapping_sub(WAIT_OBJECT_0.0);
                     if Some(idx) == tp_slot {
                         let val = crate::sysctrl::get_touchpad();
-                        callback(SYS_EVENT_TOUCHPAD, val, user_raw as *mut c_void);
+                        callback(SYS_EVENT_TOUCHPAD, val);
                         if let (Some(k), Some(ev)) = (tp_key, tp_event) {
                             arm_tp(k, ev);
                         }
                     } else if Some(idx) == icm_user_slot {
-                        callback(SYS_EVENT_ICC, 0, user_raw as *mut c_void);
+                        callback(SYS_EVENT_ICC, 0);
                         if let (Some(k), Some(ev)) = (icm_user_key, icm_user_event) {
                             arm_icm(k, ev);
                         }
                     } else if Some(idx) == icm_sys_slot {
-                        callback(SYS_EVENT_ICC, 0, user_raw as *mut c_void);
+                        callback(SYS_EVENT_ICC, 0);
                         if let (Some(k), Some(ev)) = (icm_sys_key, icm_sys_event) {
                             arm_icm(k, ev);
                         }
@@ -381,7 +374,7 @@ mod imp {
         nl_groups: u32,
     }
 
-    extern "C" {
+    unsafe extern "C" {
         fn pipe(fds: *mut i32) -> i32;
         fn poll(fds: *mut PollFd, nfds: usize, timeout: i32) -> i32;
         fn read(fd: i32, buf: *mut c_void, count: usize) -> isize;
@@ -487,7 +480,7 @@ mod imp {
         haystack.windows(needle.len()).any(|w| w == needle)
     }
 
-    pub fn start(callback: SysEventCallback, user_data: *mut c_void) -> Option<Box<SysWatcher>> {
+    pub fn start(callback: SysEventCallback) -> Option<Box<SysWatcher>> {
         let mut rfkill = OpenOptions::new().read(true).open("/dev/rfkill").ok();
         let uevent_fd = open_uevent_fd();
         let mut bt_mon = LinePipe::spawn("gdbus", &["monitor", "--system", "--dest", "org.bluez"]);
@@ -537,7 +530,6 @@ mod imp {
         }
         let stop_read_fd = pipe_fds[0];
         let stop_write_fd = pipe_fds[1];
-        let user_raw = user_data as usize;
 
         let thread = thread::Builder::new()
             .name("xptera-syswatch".into())
@@ -613,7 +605,7 @@ mod imp {
                                 let hard = rf_buf[7];
                                 if rf_type == RFKILL_TYPE_BLUETOOTH {
                                     let val = if soft == 0 && hard == 0 { 1 } else { 0 };
-                                    callback(SYS_EVENT_BLUETOOTH, val, user_raw as *mut c_void);
+                                    callback(SYS_EVENT_BLUETOOTH, val);
                                 }
                             }
                         }
@@ -636,12 +628,12 @@ mod imp {
                                     } else {
                                         -1
                                     };
-                                    callback(SYS_EVENT_POWER, val, user_raw as *mut c_void);
+                                    callback(SYS_EVENT_POWER, val);
                                 } else if bytes_contain(pkt, b"SUBSYSTEM=video4linux")
                                     && (bytes_contain(pkt, b"ACTION=add")
                                         || bytes_contain(pkt, b"ACTION=remove"))
                                 {
-                                    callback(SYS_EVENT_CAMERA, -1, user_raw as *mut c_void);
+                                    callback(SYS_EVENT_CAMERA, -1);
                                 }
                             }
                         }
@@ -651,9 +643,9 @@ mod imp {
                             let alive = mon.drain_lines(|line| {
                                 if line.contains("org.bluez.Adapter1") {
                                     if line.contains("'Powered': <true>") {
-                                        callback(SYS_EVENT_BLUETOOTH, 1, user_raw as *mut c_void);
+                                        callback(SYS_EVENT_BLUETOOTH, 1);
                                     } else if line.contains("'Powered': <false>") {
-                                        callback(SYS_EVENT_BLUETOOTH, 0, user_raw as *mut c_void);
+                                        callback(SYS_EVENT_BLUETOOTH, 0);
                                     }
                                 }
                             });
@@ -666,9 +658,9 @@ mod imp {
                         if (fds[idx].revents & (POLLIN | POLLHUP | POLLERR)) != 0 {
                             let alive = mon.drain_lines(|line| {
                                 if line.contains("disabled") {
-                                    callback(SYS_EVENT_TOUCHPAD, 0, user_raw as *mut c_void);
+                                    callback(SYS_EVENT_TOUCHPAD, 0);
                                 } else if line.contains("enabled") {
-                                    callback(SYS_EVENT_TOUCHPAD, 1, user_raw as *mut c_void);
+                                    callback(SYS_EVENT_TOUCHPAD, 1);
                                 }
                             });
                             if !alive || (fds[idx].revents & (POLLHUP | POLLERR)) != 0 {
@@ -680,7 +672,7 @@ mod imp {
                         if (fds[idx].revents & (POLLIN | POLLHUP | POLLERR)) != 0 {
                             let alive = mon.drain_lines(|line| {
                                 if line.contains("PrepareForSleep") && line.contains("(false,)") {
-                                    callback(SYS_EVENT_POWER_RESUME, 0, user_raw as *mut c_void);
+                                    callback(SYS_EVENT_POWER_RESUME, 0);
                                 }
                             });
                             if !alive || (fds[idx].revents & (POLLHUP | POLLERR)) != 0 {
@@ -726,11 +718,9 @@ mod imp {
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
 mod imp {
     use super::SysEventCallback;
-    use std::ffi::c_void;
+        pub struct SysWatcher;
 
-    pub struct SysWatcher;
-
-    pub fn start(_: SysEventCallback, _: *mut c_void) -> Option<Box<SysWatcher>> {
+    pub fn start(_: SysEventCallback) -> Option<Box<SysWatcher>> {
         None
     }
 

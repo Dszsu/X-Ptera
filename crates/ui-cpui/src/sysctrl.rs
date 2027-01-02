@@ -1,3 +1,4 @@
+#![allow(unsafe_op_in_unsafe_fn, dead_code)]
 //! Cross-platform OS-level hardware toggles:
 //! - Bluetooth: Windows native WinRT `Windows.Devices.Radios.Radio` / Linux `bluetoothctl` & `rfkill`
 //! - TouchPad: Windows `PrecisionTouchPad\Status\Enabled` + `Ctrl+Win+F24` (official) / Linux `gsettings`
@@ -73,13 +74,13 @@ mod imp {
     }
 
     #[link(name = "user32")]
-    extern "system" {
+    unsafe extern "system" {
         fn GetKeyState(n_virt_key: i32) -> i16;
         fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
     }
 
     #[link(name = "advapi32")]
-    extern "system" {
+    unsafe extern "system" {
         fn RegGetValueW(
             hkey: isize,
             lp_sub_key: *const u16,
@@ -915,6 +916,6 @@ mod imp {
 }
 
 pub use imp::{
-    get_bluetooth, get_camera, get_numlock, get_touchpad, set_bluetooth, set_camera,
+    get_bluetooth, get_camera, get_numlock, get_touchpad, set_bluetooth,
     set_camera_direct, set_numlock, set_touchpad,
 };

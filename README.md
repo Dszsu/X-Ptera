@@ -2,7 +2,7 @@
 
 **X-Ptera** 是面向 **机械革命 · 翼龙 16X（Mechrevo YiLong 16X）** 系列笔记本的开源跨平台硬件控制中心，支持 **Windows** 与 **Linux**。
 
-基于 **Rust 原生动态库（`xptera_ffi`）** + **Qt 6 Material Design 3** 构建，强调极低资源占用（Windows 托盘后台物理内存 < 10 MB、前台待机 CPU < 1%）与清爽流畅的 Material You 交互体验；在 Linux 端通过 DKMS 内核驱动原生融入系统电源档位与传感器生态。
+基于 **纯 Rust 一体化单进程架构（`cpui` CPU 软渲染引擎）** 构建，无 FFI、无 Qt/WebView 依赖、无需 GPU 上下文常驻，后台驻留不唤醒独显；在 Linux 端通过 DKMS 内核驱动原生融入系统电源档位与传感器生态。
 
 ---
 
@@ -26,10 +26,10 @@
   - 电池养护模式（标准充满 / 均衡养护 / 长寿命保护）
   - 关机 USB 对外充电、通电/开盖自动开机、关机查看电量保持天数
   - Win 键 / Fn 键硬件锁
-- **原生体验与极简浮窗**
-  - 无边框圆角窗口、Material You 多彩主题与深浅色持久化、跨平台轻量系统托盘（无 `Qt6Widgets` 依赖）
-  - 单实例限制（重复启动自动唤醒已有主窗口）、关闭最小化至托盘与开机后台自启动（`--tray`）
-  - 可开关的极简类官方状态浮窗（性能模式 / 一键强冷 / 跨平台 `NumLock` 开关；关闭开关后彻底停止后台监听与轮询）
+- **原生体验与纯 Rust 集成**
+  - 无边框窗口与自绘右上角控制按钮、浅色/深色/跟随系统自动切换、轻量跨平台系统托盘（`cpui-desktop`）
+  - 单实例限制（重复启动自动唤醒已有主窗口）、关闭最小化至托盘并自动暂停遥测（`--tray`）
+  - 原生事件驱动监听（蓝牙 / 触摸板 / 摄像头 / 电源状态 / 休眠唤醒），零轮询同步状态
   - Linux 端注册标准 `platform_profile`（对接 GNOME / KDE 电源滑块）、`hwmon`（对接 `lm-sensors`）、WMI 硬件热键与非 root `udev` 规则
 
 ---
@@ -37,16 +37,15 @@
 ## 代码目录
 
 ```text
-├── crates/               # Rust 硬件协议、Windows/Linux 后端、CLI 与原生 FFI 动态库
+├── crates/               # 纯 Rust 硬件协议、Windows/Linux 后端、CLI 与 CPUI 图形界面
 │   ├── proto/            # BYD ACPI WMI / 风扇表 / USB 键盘协议编解码
 │   ├── core/             # 硬件领域模型与跨平台 Backend Trait
 │   ├── backend-windows/  # Windows WMI / EC 邮箱 / HID / NVML 后端
 │   ├── backend-linux/    # Linux sysfs / hidraw / NVML 后端
-│   ├── ffi/              # 原生 C-ABI 动态库（xptera_ffi + 跨平台托盘 + NumLock 监听）
-│   └── cli/              # 轻量命令行工具（xptera-cli）
-├── gui/                  # Qt 6 / QML Material Design 3 图形界面（XPtera）
+│   ├── cli/              # 轻量命令行工具（xptera-cli）
+│   └── ui-cpui/          # 纯 Rust CPUI 一体化桌面端（x-ptera，含 sysctrl / syswatch / 托盘）
 ├── kernel/xptera-wmi/    # Linux DKMS 内核驱动（platform_profile / hwmon / sysfs）
-├── packaging/            # Windows WiX 5 MSI 与 Linux 桌面/udev 打包资源
+├── packaging/            # Windows / Linux 桌面与 udev 打包资源
 └── debian/               # Debian / Ubuntu 标准 .deb 打包配置
 ```
 
@@ -67,25 +66,21 @@
 
 ## 构建与打包
 
-### Windows（源码构建与标准 `.msi` 打包）
+### Windows（纯 Rust 单文件构建）
 
-依赖 Rust 工具链（MSVC）、CMake、Ninja、Qt 6.8+（MSVC 64-bit）、WiX Toolset v5：
+依赖 Rust 工具链（MSVC）：
 
 ```powershell
-# 1. 编译 Rust 原生动态库与 CLI
-cargo build --release -p xptera-ffi -p xptera-cli
+# 编译纯 Rust 一体化控制中心（target\release\x-ptera.exe，约 5.3 MB，零外部 DLL）
+cargo build --release -p xptera-ui-cpui
 
-# 2. 编译 Qt 6 GUI（XPtera.exe）
-cmake -S gui -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="D:\Qt\6.8.3\msvc2022_64"
-cmake --build build --parallel
-
-# 3. 使用标准 CPack + WiX 打包中文 MSI（约 13.8 MB）
-cpack --config build\CPackConfig.cmake -G WIX -B dist
+# 如需 CLI 工具
+cargo build --release -p xptera-cli
 ```
 
 ### Ubuntu / Debian（标准 `.deb` 打包）
 
-依赖 `debhelper`、`dh-sequence-dkms`、`cmake`、`ninja-build`、`cargo`、`rustc`、`qt6-base-dev`、`qt6-declarative-dev`：
+依赖 `debhelper`、`dh-sequence-dkms`、`cargo`、`rustc`：
 
 ```bash
 sudo apt build-dep .
