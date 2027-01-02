@@ -8,7 +8,8 @@ mod widgets;
 use std::collections::VecDeque;
 
 use cpui::{
-    App, AppControl, Appearance, BaseColor, Color, IconName, Options, Theme, Tone, Ui, Window,
+    App, AppControl, Appearance, BaseColor, Color, FontWeight, IconName, Options, Theme, Tone, Ui,
+    Window,
 };
 use cpui_desktop::{Acquired, SingleInstance, Tray, TrayEvent, TrayItem, TrayMenu};
 use xptera_core::{
@@ -18,25 +19,26 @@ use xptera_core::{
 
 use backend_worker::{BackendCmd, BackendEvent, BackendHandle};
 use widgets::{
-    BrandLogo, ColorSwatch, FanCurveEditor, KeyboardPreview, RingGauge, SlimBar, StatusDot,
-    TelemetryChart, rgb,
+    BrandLogo, ColorSwatch, FanCurveEditor, HairlineH, HairlineV, KeyboardPreview, RingGauge,
+    SlimBar, StatusDot, TelemetryChart, rgb,
 };
 
 const APP_ID: &str = "io.xptera.control-center";
 const APP_VERSION: &str = env!("XPTERA_VERSION");
 const HISTORY_LEN: usize = 60;
 
+/// Restrained, harmonious Apple/Google-inspired accent choices.
 const ACCENTS: [(u32, &str); 6] = [
-    (0x0d9488, "青绿"),
-    (0x2563eb, "海蓝"),
-    (0x7c3aed, "靛紫"),
-    (0xea580c, "琥珀"),
-    (0xe11d48, "玫红"),
-    (0x16a34a, "翠绿"),
+    (0x007aff, "系统蓝"),
+    (0x0f766e, "深青"),
+    (0x5856d6, "靛蓝"),
+    (0x059669, "松绿"),
+    (0xea580c, "暖橙"),
+    (0xe11d48, "绯红"),
 ];
 
 const RGB_PRESETS: [u32; 8] = [
-    0x26a791, 0x3b82f6, 0x8b5cf6, 0xec4899, 0xef4444, 0xf97316, 0xeab308, 0xffffff,
+    0x007aff, 0x0d9488, 0x5856d6, 0xec4899, 0xef4444, 0xf97316, 0xeab308, 0xffffff,
 ];
 
 const APPEARANCES: [(Appearance, &str); 3] = [
@@ -46,9 +48,9 @@ const APPEARANCES: [(Appearance, &str); 3] = [
 ];
 
 const BASES: [(BaseColor, &str); 4] = [
-    (BaseColor::Slate, "石板"),
-    (BaseColor::Zinc, "锌灰"),
     (BaseColor::Neutral, "中性"),
+    (BaseColor::Slate, "冷灰"),
+    (BaseColor::Zinc, "锌灰"),
     (BaseColor::Stone, "暖灰"),
 ];
 
@@ -61,18 +63,23 @@ enum Page {
     System,
 }
 
+/// Apple HIG / Material 3 tonal surface tokens — grouping via luminance & whitespace, not borders.
 #[derive(Clone, Copy)]
 struct Palette {
     canvas_bg: Color,
     sidebar_bg: Color,
     card_bg: Color,
-    card_border: Color,
-    well_bg: Color,
+    seg_track: Color,
+    seg_thumb: Color,
+    hairline: Color,
+    track: Color,
     accent: Color,
+    secondary_chart: Color,
     fg: Color,
-    muted_fg: Color,
+    secondary_fg: Color,
+    tertiary_fg: Color,
     danger: Color,
-    gpu_blue: Color,
+    hover_wash: Color,
     is_dark: bool,
 }
 
@@ -151,7 +158,7 @@ impl XpteraApp {
             draft_curve: FanCurve::default(),
             curve_edit_gpu: false,
             draft_light: LightState::default(),
-            draft_light_color: Color::hex(0x26a791),
+            draft_light_color: Color::hex(0x007aff),
             draft_ec_sleep: EcSleepState {
                 enabled: false,
                 days: 3,
@@ -163,7 +170,7 @@ impl XpteraApp {
             disp_rates,
             auto_refresh: true,
             appearance: Appearance::System,
-            base_color: BaseColor::Slate,
+            base_color: BaseColor::Neutral,
             accent_idx: 0,
             compact: false,
         }
@@ -175,7 +182,7 @@ impl XpteraApp {
             let t = base
                 .with_base_color(self.base_color)
                 .with_accent(accent)
-                .with_radius(8.0);
+                .with_radius(10.0);
             if self.compact { t.compact() } else { t }
         };
         (tune(Theme::light()), tune(Theme::dark()))
@@ -185,34 +192,43 @@ impl XpteraApp {
         let t = ui.theme();
         let accent = Color::hex(ACCENTS[self.accent_idx].0);
         let is_dark = t.background.r + t.background.g + t.background.b < 1.2;
+
         if is_dark {
-            let base = Color::hex(0x0f1217);
+            // macOS Sequoia / M3 Dark tonal surfaces
             Palette {
-                canvas_bg: base.mix(accent, 0.03),
-                sidebar_bg: Color::hex(0x13171e).mix(accent, 0.045),
-                card_bg: Color::hex(0x181d25).mix(accent, 0.015),
-                card_border: Color::hex(0xffffff).alpha(0.08),
-                well_bg: Color::hex(0x202631).mix(accent, 0.025),
+                canvas_bg: Color::hex(0x16171a).mix(accent, 0.015),
+                sidebar_bg: Color::hex(0x1c1e22).mix(accent, 0.02),
+                card_bg: Color::hex(0x212328).mix(accent, 0.012),
+                seg_track: Color::hex(0x2b2e35),
+                seg_thumb: Color::hex(0x3a3e47),
+                hairline: Color::hex(0xffffff).alpha(0.08),
+                track: Color::hex(0xffffff).alpha(0.11),
                 accent,
-                fg: t.foreground,
-                muted_fg: t.muted_foreground,
-                danger: Color::hex(0xf87171),
-                gpu_blue: Color::hex(0x60a5fa),
+                secondary_chart: Color::hex(0x8e95a2),
+                fg: Color::hex(0xf2f3f5),
+                secondary_fg: Color::hex(0xa1a7b3),
+                tertiary_fg: Color::hex(0x6d7380),
+                danger: Color::hex(0xff5a5f),
+                hover_wash: Color::hex(0xffffff).alpha(0.06),
                 is_dark: true,
             }
         } else {
-            let base = Color::hex(0xf5f7f9);
+            // Apple System Grouped Background (#F2F2F7) + pure crisp cards, zero border soup
             Palette {
-                canvas_bg: base.mix(accent, 0.022),
-                sidebar_bg: Color::hex(0xeef1f5).mix(accent, 0.042),
+                canvas_bg: Color::hex(0xf3f4f6).mix(accent, 0.018),
+                sidebar_bg: Color::hex(0xeaecef).mix(accent, 0.026),
                 card_bg: Color::hex(0xffffff),
-                card_border: Color::hex(0x0f172a).alpha(0.075),
-                well_bg: Color::hex(0xf2f4f7).mix(accent, 0.028),
+                seg_track: Color::hex(0x1f2937).alpha(0.055),
+                seg_thumb: Color::hex(0xffffff),
+                hairline: Color::hex(0x000000).alpha(0.065),
+                track: Color::hex(0x000000).alpha(0.07),
                 accent,
-                fg: t.foreground,
-                muted_fg: t.muted_foreground,
-                danger: Color::hex(0xdc2626),
-                gpu_blue: Color::hex(0x2563eb),
+                secondary_chart: Color::hex(0x64748b),
+                fg: Color::hex(0x111318),
+                secondary_fg: Color::hex(0x5b6270),
+                tertiary_fg: Color::hex(0x8b929e),
+                danger: Color::hex(0xe5484d),
+                hover_wash: Color::hex(0x000000).alpha(0.045),
                 is_dark: false,
             }
         }
@@ -344,16 +360,16 @@ impl XpteraApp {
         self.backend.send(BackendCmd::RefreshStatus);
     }
 
-    fn power_source_info(&self, p: Palette) -> (&'static str, IconName, Color) {
+    fn power_source_info(&self) -> (&'static str, IconName) {
         let Some(st) = self.status.as_ref() else {
-            return ("检测中", IconName::Power, p.muted_fg);
+            return ("检测中", IconName::Power);
         };
         if !st.power_state.ac_online {
-            ("电池供电", IconName::Battery, Color::hex(0xf59e0b))
+            ("电池供电", IconName::Battery)
         } else if st.power_state.charge_mode {
-            ("适配器供电", IconName::Plug, Color::hex(0x10b981))
+            ("适配器供电", IconName::Plug)
         } else {
-            ("USB供电", IconName::Usb, p.gpu_blue)
+            ("USB供电", IconName::Usb)
         }
     }
 
@@ -363,31 +379,41 @@ impl XpteraApp {
             .is_some_and(|s| s.power_state.ac_online && s.power_state.charge_mode)
     }
 
+    /// macOS System Settings-style calm sidebar with soft full-pill selection.
     fn render_sidebar(&mut self, ui: &mut Ui<'_>, p: Palette) {
         ui.column()
-            .w(208)
+            .w(212)
             .h_fill()
             .bg(p.sidebar_bg)
-            .border_r(1, p.card_border)
+            .border_r(1, p.hairline)
             .px(12)
-            .py(16)
-            .gap(4)
+            .py(18)
+            .gap(2)
             .children(|ui| {
-                // Brand mark
-                ui.row().w_fill().gap(10).px(8).py(6).items_center().children(|ui| {
-                    ui.add(BrandLogo {
-                        size: 32.0,
-                        accent: p.accent,
+                // Clean Apple-style app identity header
+                ui.row()
+                    .w_fill()
+                    .gap(10)
+                    .px(8)
+                    .py(6)
+                    .items_center()
+                    .children(|ui| {
+                        ui.add(BrandLogo {
+                            size: 30.0,
+                            accent: p.accent,
+                        });
+                        ui.column().gap(0).children(|ui| {
+                            ui.text("X-Ptera")
+                                .text_size(14.5)
+                                .font_weight(FontWeight(600))
+                                .text_color(p.fg);
+                            ui.text(format_args!("版本 {APP_VERSION}"))
+                                .text_size(11)
+                                .text_color(p.tertiary_fg);
+                        });
                     });
-                    ui.column().gap(0).children(|ui| {
-                        ui.text("X-Ptera").text_size(15).font_bold().text_color(p.fg);
-                        ui.text(format_args!("v{APP_VERSION}"))
-                            .text_size(11)
-                            .text_color(p.muted_fg);
-                    });
-                });
 
-                ui.row().h(12);
+                ui.row().h(16);
 
                 let items: [(Page, IconName, &str); 5] = [
                     (Page::Overview, IconName::Home, "状态总览"),
@@ -399,47 +425,39 @@ impl XpteraApp {
 
                 for (target, icon, label) in items {
                     let active = self.page == target;
-                    let row_bg = if active {
-                        p.accent.alpha(if p.is_dark { 0.18 } else { 0.12 })
+                    let pill_bg = if active {
+                        p.accent.alpha(if p.is_dark { 0.22 } else { 0.12 })
                     } else {
                         Color::hex(0x000000).alpha(0.0)
                     };
-                    let hover_bg = if active {
-                        row_bg
-                    } else {
-                        p.fg.alpha(0.05)
-                    };
-                    let ink = if active { p.accent } else { p.muted_fg };
-                    let text_ink = if active { p.fg } else { p.muted_fg };
+                    let icon_color = if active { p.accent } else { p.secondary_fg };
+                    let text_color = if active { p.accent } else { p.fg.alpha(0.86) };
 
                     let (_, resp) = ui
                         .row()
                         .w_fill()
-                        .h(38)
+                        .h(34)
                         .px(10)
                         .gap(10)
                         .items_center()
                         .rounded(8)
-                        .bg(row_bg)
-                        .hover(move |s| s.bg(hover_bg))
+                        .bg(pill_bg)
+                        .hover(|s| {
+                            if active {
+                                s
+                            } else {
+                                s.bg(p.hover_wash)
+                            }
+                        })
                         .children_with_response(|ui| {
-                            if active {
-                                ui.column()
-                                    .w(3)
-                                    .h(16)
-                                    .rounded(2)
-                                    .bg(p.accent);
-                            } else {
-                                ui.column().w(3).h(16);
-                            }
-                            ui.icon(icon).size(17).text_color(ink);
-                            if active {
-                                ui.text(label).text_sm().font_semibold().text_color(p.accent);
-                            } else {
-                                ui.text(label).text_sm().text_color(text_ink);
-                            }
+                            ui.icon(icon).size(16).text_color(icon_color);
+                            ui.text(label)
+                                .text_size(13)
+                                .text_color(text_color)
+                                .when(active, |t| t.font_weight(FontWeight(600)));
                         });
-                    if resp.clicked() {
+
+                    if resp.clicked() && !active {
                         if target == Page::Display {
                             let (w, h, hz, rates) = display::query_display_info();
                             self.disp_w = w;
@@ -453,48 +471,45 @@ impl XpteraApp {
 
                 ui.spacer();
 
-                // Bottom power status card
-                let (pwr_txt, pwr_icon, pwr_col) = self.power_source_info(p);
+                // Borderless quiet power readout directly in the sidebar footer
+                let (pwr_txt, pwr_icon) = self.power_source_info();
                 let bat_pct = self
                     .status
                     .as_ref()
                     .map(|s| s.power_state.battery_percent)
                     .unwrap_or(0);
-                ui.column()
-                    .w_fill()
-                    .p(11)
-                    .gap(8)
-                    .rounded(10)
-                    .bg(p.card_bg)
-                    .border(1, p.card_border)
-                    .children(|ui| {
-                        ui.row().w_fill().justify_between().items_center().children(|ui| {
+                ui.column().w_fill().px(8).py(8).gap(7).children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .justify_between()
+                        .items_center()
+                        .children(|ui| {
                             ui.row().gap(6).items_center().children(|ui| {
-                                ui.icon(pwr_icon).size(14).text_color(pwr_col);
-                                ui.text(pwr_txt).text_size(12).text_color(p.fg);
+                                ui.icon(pwr_icon).size(13.5).text_color(p.secondary_fg);
+                                ui.text(pwr_txt).text_size(12).text_color(p.secondary_fg);
                             });
                             ui.text(format_args!("{bat_pct}%"))
                                 .text_size(12)
-                                .font_semibold()
-                                .text_color(pwr_col);
+                                .tabular_nums(true)
+                                .text_color(p.fg);
                         });
-                        ui.add(SlimBar {
-                            fraction: bat_pct as f32 / 100.0,
-                            color: pwr_col,
-                            height: 5.0,
-                        });
+                    ui.add(SlimBar {
+                        fraction: bat_pct as f32 / 100.0,
+                        color: p.accent,
+                        track: p.track,
+                        height: 4.0,
                     });
+                });
 
                 ui.row().h(4);
 
-                // Clean appearance toggle row
+                // Classic Apple segmented appearance control (no heavy outer border)
                 ui.row()
                     .w_fill()
-                    .p(3)
+                    .p(2)
                     .gap(2)
                     .rounded(8)
-                    .bg(p.card_bg)
-                    .border(1, p.card_border)
+                    .bg(p.seg_track)
                     .children(|ui| {
                         let modes = [
                             (Appearance::System, "自动"),
@@ -503,23 +518,24 @@ impl XpteraApp {
                         ];
                         for (mode, lbl) in modes {
                             let active = self.appearance == mode;
-                            let bg = if active {
-                                p.accent.alpha(if p.is_dark { 0.22 } else { 0.14 })
-                            } else {
-                                Color::hex(0x000000).alpha(0.0)
-                            };
-                            let fg = if active { p.accent } else { p.muted_fg };
                             let (_, r) = ui
                                 .row()
                                 .w_fill()
-                                .h(26)
+                                .h(25)
                                 .justify_center()
                                 .items_center()
                                 .rounded(6)
-                                .bg(bg)
-                                .hover(|s| s.bg(p.fg.alpha(0.06)))
+                                .bg(if active {
+                                    p.seg_thumb
+                                } else {
+                                    Color::hex(0x000000).alpha(0.0)
+                                })
+                                .when(active && !p.is_dark, |c| c.shadow_sm())
                                 .children_with_response(|ui| {
-                                    ui.text(lbl).text_size(11.5).text_color(fg).when(active, |t| t.font_semibold());
+                                    ui.text(lbl)
+                                        .text_size(11.5)
+                                        .text_color(if active { p.fg } else { p.secondary_fg })
+                                        .when(active, |t| t.font_weight(FontWeight(500)));
                                 });
                             if r.clicked() && !active {
                                 self.appearance = mode;
@@ -535,15 +551,18 @@ impl XpteraApp {
             ui.column()
                 .w_fill()
                 .p(28)
-                .gap(8)
-                .rounded(12)
+                .gap(6)
+                .rounded(14)
                 .bg(p.card_bg)
-                .border(1, p.card_border)
+                .when(!p.is_dark, |c| c.shadow_sm())
                 .children(|ui| {
-                    ui.text("正在连接硬件后端...").text_size(15).font_semibold();
-                    ui.text("正在读取 EC / WMI 与传感器状态，请稍候。")
-                        .text_sm()
-                        .text_color(p.muted_fg);
+                    ui.text("正在连接硬件服务")
+                        .text_size(14.5)
+                        .font_weight(FontWeight(600))
+                        .text_color(p.fg);
+                    ui.text("正在读取 EC 与传感器数据，请稍候。")
+                        .text_size(12.5)
+                        .text_color(p.secondary_fg);
                     if let Some(err) = &self.error_banner {
                         ui.text(err).text_color(p.danger);
                     }
@@ -559,495 +578,426 @@ impl XpteraApp {
         let cpu_max = st.fan_state.cpu_max_rpm.max(4500) as f32;
         let gpu_max = st.fan_state.gpu_max_rpm.max(4500) as f32;
 
-        let cpu_color = if cpu_temp >= 85.0 {
-            Color::hex(0xef4444)
-        } else if cpu_temp >= 70.0 {
-            Color::hex(0xf59e0b)
+        // Harmonious dual-tone palette (zero rainbow clash)
+        let cpu_color = if cpu_temp >= 88.0 {
+            p.danger
         } else {
             p.accent
         };
-        let gpu_color = p.gpu_blue;
+        let gpu_color = p.secondary_chart;
 
-        // 1. Hero Performance Mode strip (4 semantic tiles)
+        // 1. Unified Apple/M3 Performance Mode card with clean segmented control (NO nested border boxes)
         ui.column()
             .w_fill()
-            .p(16)
-            .gap(12)
-            .rounded(12)
+            .p(18)
+            .gap(14)
+            .rounded(14)
             .bg(p.card_bg)
-            .border(1, p.card_border)
+            .when(!p.is_dark, |c| c.shadow_sm())
             .children(|ui| {
-                ui.row().w_fill().justify_between().items_center().children(|ui| {
-                    ui.row().gap(8).items_center().children(|ui| {
-                        ui.text("性能模式").text_size(14).font_semibold().text_color(p.fg);
-                        let sub = if ac_full {
-                            "适配器供电"
-                        } else if st.power_state.ac_online {
-                            "USB供电 · 高性能档需适配器"
-                        } else {
-                            "电池供电 · 省电 / 平衡"
-                        };
-                        ui.row()
-                            .px(8)
-                            .py(2)
+                ui.row()
+                    .w_fill()
+                    .justify_between()
+                    .items_center()
+                    .children(|ui| {
+                        ui.column().gap(2).children(|ui| {
+                            ui.text("性能模式")
+                                .text_size(14)
+                                .font_weight(FontWeight(600))
+                                .text_color(p.fg);
+                            let sub = if ac_full {
+                                "适配器供电 · 全部模式可用"
+                            } else if st.power_state.ac_online {
+                                "USB供电 · 狂暴与自定义需适配器供电"
+                            } else {
+                                "电池供电 · 可切换静音或平衡"
+                            };
+                            ui.text(sub).text_size(11.5).text_color(p.secondary_fg);
+                        });
+
+                        // Clean Apple-style capsule switch for Quick Cool
+                        let qc_on = st.quick_cool;
+                        let (_, qc_resp) = ui
+                            .row()
+                            .px(12)
+                            .py(6)
+                            .gap(6)
+                            .items_center()
                             .rounded(99)
-                            .bg(p.well_bg)
-                            .children(|ui| {
-                                ui.text(sub).text_size(11).text_color(p.muted_fg);
+                            .bg(if qc_on { p.accent } else { p.seg_track })
+                            .hover(|s| {
+                                if qc_on {
+                                    s
+                                } else {
+                                    s.bg(p.hover_wash)
+                                }
+                            })
+                            .children_with_response(|ui| {
+                                ui.icon(IconName::Snowflake).size(13.5).text_color(if qc_on {
+                                    Color::hex(0xffffff)
+                                } else {
+                                    p.secondary_fg
+                                });
+                                ui.text("一键强冷")
+                                    .text_size(12)
+                                    .text_color(if qc_on {
+                                        Color::hex(0xffffff)
+                                    } else {
+                                        p.fg
+                                    })
+                                    .when(qc_on, |t| t.font_weight(FontWeight(500)));
                             });
+                        if qc_resp.clicked() {
+                            self.backend.send(BackendCmd::SetQuickCool(!qc_on));
+                        }
                     });
 
-                    // Styled quick-cool pill toggle
-                    let qc_on = st.quick_cool;
-                    let qc_col = Color::hex(0x0ea5e9);
-                    let (_, qc_resp) = ui
-                        .row()
-                        .px(11)
-                        .py(5)
-                        .gap(6)
-                        .items_center()
-                        .rounded(99)
-                        .bg(if qc_on {
-                            qc_col.alpha(if p.is_dark { 0.24 } else { 0.14 })
-                        } else {
-                            p.well_bg
-                        })
-                        .border(
-                            1,
-                            if qc_on {
-                                qc_col.alpha(0.65)
-                            } else {
-                                p.card_border
-                            },
-                        )
-                        .hover(|s| s.bg(qc_col.alpha(0.14)))
-                        .children_with_response(|ui| {
-                            ui.icon(IconName::Snowflake)
-                                .size(14)
-                                .text_color(if qc_on { qc_col } else { p.muted_fg });
-                            ui.text(if qc_on { "强冷开启" } else { "一键强冷" })
-                                .text_size(12)
-                                .text_color(if qc_on { qc_col } else { p.fg })
-                                .when(qc_on, |t| t.font_semibold());
-                        });
-                    if qc_resp.clicked() {
-                        self.backend.send(BackendCmd::SetQuickCool(!qc_on));
-                    }
-                });
-
+                // Calm unified segmented control (one elevated white pill on muted track)
                 let cur_slot = match st.performance_mode {
                     PerformanceMode::Quiet | PerformanceMode::QuietBattery => 0usize,
                     PerformanceMode::Balanced | PerformanceMode::BalancedBattery => 1,
                     PerformanceMode::Performance => 2,
                     PerformanceMode::Custom => 3,
                 };
-                let tiles: [(usize, &str, &str, IconName, Color, bool); 4] = [
-                    (0, "静音", "低噪省电", IconName::Leaf, Color::hex(0x10b981), false),
-                    (1, "平衡", "日常均衡", IconName::Zap, p.accent, false),
-                    (2, "狂暴", "全速释放", IconName::Flame, Color::hex(0xef4444), true),
-                    (3, "自定义", "自由调校", IconName::Settings, Color::hex(0x8b5cf6), true),
+                let modes: [(usize, &str, IconName, bool); 4] = [
+                    (0, "静音", IconName::Leaf, false),
+                    (1, "平衡", IconName::Zap, false),
+                    (2, "狂暴", IconName::Flame, true),
+                    (3, "自定义", IconName::Settings, true),
                 ];
 
-                ui.grid_cols(4).w_fill().gap(10).children(|ui| {
-                    for (slot, name, desc, icon, col, ac_only) in tiles {
-                        let active = cur_slot == slot;
-                        let locked = ac_only && !ac_full;
-                        let bg = if active {
-                            col.alpha(if p.is_dark { 0.19 } else { 0.10 })
-                        } else {
-                            p.well_bg.alpha(if locked { 0.45 } else { 0.78 })
-                        };
-                        let border = if active {
-                            col.alpha(0.68)
-                        } else {
-                            p.card_border
-                        };
-                        let icon_bg = if active {
-                            col.alpha(if p.is_dark { 0.28 } else { 0.16 })
-                        } else {
-                            p.card_bg
-                        };
-
-                        let (_, resp) = ui
-                            .row()
-                            .w_fill()
-                            .px(12)
-                            .py(10)
-                            .gap(10)
-                            .items_center()
-                            .rounded(10)
-                            .bg(bg)
-                            .border(if active { 1.5 } else { 1.0 }, border)
-                            .hover(|s| {
-                                if locked {
-                                    s
-                                } else {
-                                    s.bg(col.alpha(if p.is_dark { 0.14 } else { 0.08 }))
-                                }
-                            })
-                            .children_with_response(|ui| {
-                                ui.row()
-                                    .size(30, 30)
-                                    .center()
-                                    .rounded(8)
-                                    .bg(icon_bg)
-                                    .children(|ui| {
-                                        ui.icon(icon).size(16).text_color(if locked {
-                                            p.muted_fg.alpha(0.5)
-                                        } else {
-                                            col
-                                        });
-                                    });
-                                ui.column().gap(1).children(|ui| {
-                                    ui.text(name)
-                                        .text_size(13)
-                                        .font_semibold()
-                                        .text_color(if locked {
-                                            p.muted_fg
-                                        } else if active {
-                                            col
-                                        } else {
-                                            p.fg
-                                        });
-                                    ui.text(if locked { "需适配器" } else { desc })
-                                        .text_size(11)
-                                        .text_color(p.muted_fg);
-                                });
-                            });
-
-                        if resp.clicked() && !active {
-                            if locked {
-                                self.toast_msg =
-                                    Some(("狂暴与自定义模式需适配器供电".into(), true));
+                ui.row()
+                    .w_fill()
+                    .p(3)
+                    .gap(3)
+                    .rounded(10)
+                    .bg(p.seg_track)
+                    .children(|ui| {
+                        for (slot, name, icon, ac_only) in modes {
+                            let active = cur_slot == slot;
+                            let locked = ac_only && !ac_full;
+                            let text_col = if locked {
+                                p.tertiary_fg
+                            } else if active {
+                                p.fg
                             } else {
-                                let target = match slot {
-                                    0 => {
-                                        if st.power_state.ac_online {
-                                            PerformanceMode::Quiet
-                                        } else {
-                                            PerformanceMode::QuietBattery
-                                        }
+                                p.secondary_fg
+                            };
+                            let icon_col = if locked {
+                                p.tertiary_fg
+                            } else if active {
+                                p.accent
+                            } else {
+                                p.secondary_fg
+                            };
+
+                            let (_, resp) = ui
+                                .row()
+                                .w_fill()
+                                .h(34)
+                                .gap(6)
+                                .justify_center()
+                                .items_center()
+                                .rounded(7.5)
+                                .bg(if active {
+                                    p.seg_thumb
+                                } else {
+                                    Color::hex(0x000000).alpha(0.0)
+                                })
+                                .when(active && !p.is_dark, |c| c.shadow_sm())
+                                .hover(|s| {
+                                    if active || locked {
+                                        s
+                                    } else {
+                                        s.bg(p.hover_wash)
                                     }
-                                    1 => {
-                                        if st.power_state.ac_online {
-                                            PerformanceMode::Balanced
-                                        } else {
-                                            PerformanceMode::BalancedBattery
+                                })
+                                .children_with_response(|ui| {
+                                    ui.icon(icon).size(14.5).text_color(icon_col);
+                                    ui.text(name)
+                                        .text_size(12.5)
+                                        .text_color(text_col)
+                                        .when(active, |t| t.font_weight(FontWeight(600)));
+                                });
+
+                            if resp.clicked() && !active {
+                                if locked {
+                                    self.toast_msg =
+                                        Some(("狂暴与自定义模式需适配器供电".into(), true));
+                                } else {
+                                    let target = match slot {
+                                        0 => {
+                                            if st.power_state.ac_online {
+                                                PerformanceMode::Quiet
+                                            } else {
+                                                PerformanceMode::QuietBattery
+                                            }
                                         }
-                                    }
-                                    2 => PerformanceMode::Performance,
-                                    _ => PerformanceMode::Custom,
-                                };
-                                self.backend.send(BackendCmd::SetMode(target));
+                                        1 => {
+                                            if st.power_state.ac_online {
+                                                PerformanceMode::Balanced
+                                            } else {
+                                                PerformanceMode::BalancedBattery
+                                            }
+                                        }
+                                        2 => PerformanceMode::Performance,
+                                        _ => PerformanceMode::Custom,
+                                    };
+                                    self.backend.send(BackendCmd::SetMode(target));
+                                }
                             }
                         }
-                    }
-                });
+                    });
             });
 
-        // 2. Compact 2-column horizontal CPU & GPU telemetry cards
-        ui.grid_cols(2).w_fill().gap(12).children(|ui| {
-            // CPU Card
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(10)
-                .rounded(12)
-                .bg(p.card_bg)
-                .border(1, p.card_border)
-                .children(|ui| {
-                    ui.row().w_fill().justify_between().items_center().children(|ui| {
-                        ui.row().gap(8).items_center().children(|ui| {
-                            ui.row()
-                                .size(26, 26)
-                                .center()
-                                .rounded(7)
-                                .bg(cpu_color.alpha(0.14))
-                                .children(|ui| {
-                                    ui.icon(IconName::Cpu).size(15).text_color(cpu_color);
-                                });
-                            ui.text("CPU 处理器").text_size(13.5).font_semibold().text_color(p.fg);
-                        });
-                        if st.cpu_telemetry.power_available {
-                            chip(ui, p, &format!("{:.1} W", st.cpu_telemetry.power_watts), cpu_color);
-                        } else {
-                            chip(ui, p, "监测中", p.muted_fg);
-                        }
-                    });
+        // 2. Clean 2-column CPU & GPU telemetry cards (open breathing layout, zero nested boxes)
+        ui.grid_cols(2).w_fill().gap(14).children(|ui| {
+            telemetry_card(
+                ui,
+                p,
+                "CPU",
+                cpu_temp,
+                105.0,
+                &format!("占用 {}%", st.cpu_telemetry.utilization_percent),
+                cpu_color,
+                &if st.cpu_telemetry.power_available {
+                    format!("{:.1} W", st.cpu_telemetry.power_watts)
+                } else {
+                    "--".into()
+                },
+                &format!("{} MHz", st.cpu_telemetry.clock_mhz),
+                cpu_rpm,
+                cpu_max,
+            );
 
-                    ui.row().w_fill().gap(14).items_center().children(|ui| {
-                        ui.add(RingGauge {
-                            size: 112.0,
-                            value: cpu_temp,
-                            max_value: 105.0,
-                            label: format!("{cpu_temp:.0}"),
-                            unit: "°C".into(),
-                            subtext: format!("占用 {}%", st.cpu_telemetry.utilization_percent),
-                            color: cpu_color,
-                        });
-                        ui.column().w_fill().gap(8).children(|ui| {
-                            ui.grid_cols(2).w_fill().gap(6).children(|ui| {
-                                mini_stat(ui, p, "主频", &format!("{} MHz", st.cpu_telemetry.clock_mhz));
-                                mini_stat(
-                                    ui,
-                                    p,
-                                    "功耗",
-                                    &if st.cpu_telemetry.power_available {
-                                        format!("{:.1} W", st.cpu_telemetry.power_watts)
-                                    } else {
-                                        "--".into()
-                                    },
-                                );
-                            });
-                            ui.column()
-                                .w_fill()
-                                .px(10)
-                                .py(7)
-                                .gap(5)
-                                .rounded(8)
-                                .bg(p.well_bg)
-                                .children(|ui| {
-                                    ui.row().w_fill().justify_between().children(|ui| {
-                                        ui.text("风扇转速").text_size(11).text_color(p.muted_fg);
-                                        ui.text(format_args!("{cpu_rpm} RPM"))
-                                            .text_size(11)
-                                            .font_semibold()
-                                            .tabular_nums(true)
-                                            .text_color(p.fg);
-                                    });
-                                    ui.add(SlimBar {
-                                        fraction: (cpu_rpm as f32 / cpu_max).clamp(0.0, 1.0),
-                                        color: cpu_color,
-                                        height: 5.0,
-                                    });
-                                });
-                        });
-                    });
-                });
-
-            // GPU Card
-            let gpu_active = st.gpu_telemetry.available;
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(10)
-                .rounded(12)
-                .bg(p.card_bg)
-                .border(1, p.card_border)
-                .children(|ui| {
-                    ui.row().w_fill().justify_between().items_center().children(|ui| {
-                        ui.row().gap(8).items_center().children(|ui| {
-                            ui.row()
-                                .size(26, 26)
-                                .center()
-                                .rounded(7)
-                                .bg(gpu_color.alpha(0.14))
-                                .children(|ui| {
-                                    ui.icon(IconName::Zap).size(15).text_color(gpu_color);
-                                });
-                            ui.text("GPU 独立显卡").text_size(13.5).font_semibold().text_color(p.fg);
-                        });
-                        if gpu_active {
-                            chip(ui, p, &format!("{:.1} W", st.gpu_telemetry.power_watts), gpu_color);
-                        } else {
-                            chip(ui, p, "休眠", p.muted_fg);
-                        }
-                    });
-
-                    ui.row().w_fill().gap(14).items_center().children(|ui| {
-                        ui.add(RingGauge {
-                            size: 112.0,
-                            value: gpu_temp,
-                            max_value: 95.0,
-                            label: format!("{gpu_temp:.0}"),
-                            unit: "°C".into(),
-                            subtext: if gpu_active {
-                                format!("占用 {}%", st.gpu_telemetry.utilization_percent)
-                            } else {
-                                "已休眠".into()
-                            },
-                            color: gpu_color,
-                        });
-                        ui.column().w_fill().gap(8).children(|ui| {
-                            ui.grid_cols(2).w_fill().gap(6).children(|ui| {
-                                mini_stat(
-                                    ui,
-                                    p,
-                                    "核心频率",
-                                    &if gpu_active {
-                                        format!("{} MHz", st.gpu_telemetry.graphics_clock_mhz)
-                                    } else {
-                                        "--".into()
-                                    },
-                                );
-                                mini_stat(
-                                    ui,
-                                    p,
-                                    "功耗",
-                                    &if gpu_active {
-                                        format!("{:.1} W", st.gpu_telemetry.power_watts)
-                                    } else {
-                                        "--".into()
-                                    },
-                                );
-                            });
-                            ui.column()
-                                .w_fill()
-                                .px(10)
-                                .py(7)
-                                .gap(5)
-                                .rounded(8)
-                                .bg(p.well_bg)
-                                .children(|ui| {
-                                    ui.row().w_fill().justify_between().children(|ui| {
-                                        ui.text("风扇转速").text_size(11).text_color(p.muted_fg);
-                                        ui.text(format_args!("{gpu_rpm} RPM"))
-                                            .text_size(11)
-                                            .font_semibold()
-                                            .tabular_nums(true)
-                                            .text_color(p.fg);
-                                    });
-                                    ui.add(SlimBar {
-                                        fraction: (gpu_rpm as f32 / gpu_max).clamp(0.0, 1.0),
-                                        color: gpu_color,
-                                        height: 5.0,
-                                    });
-                                });
-                        });
-                    });
-                });
+            let gpu_on = st.gpu_telemetry.available;
+            telemetry_card(
+                ui,
+                p,
+                "GPU",
+                gpu_temp,
+                95.0,
+                &if gpu_on {
+                    format!("占用 {}%", st.gpu_telemetry.utilization_percent)
+                } else {
+                    "已休眠".into()
+                },
+                gpu_color,
+                &if gpu_on {
+                    format!("{:.1} W", st.gpu_telemetry.power_watts)
+                } else {
+                    "休眠".into()
+                },
+                &if gpu_on {
+                    format!("{} MHz", st.gpu_telemetry.graphics_clock_mhz)
+                } else {
+                    "--".into()
+                },
+                gpu_rpm,
+                gpu_max,
+            );
         });
 
-        // 3. Smooth Gradient Temperature Trend Chart
+        // 3. Temperature Trend Chart card
         ui.column()
             .w_fill()
-            .p(16)
-            .gap(10)
-            .rounded(12)
+            .p(18)
+            .gap(12)
+            .rounded(14)
             .bg(p.card_bg)
-            .border(1, p.card_border)
+            .when(!p.is_dark, |c| c.shadow_sm())
             .children(|ui| {
-                ui.row().w_fill().justify_between().items_center().children(|ui| {
-                    ui.text("温度趋势").text_size(14).font_semibold().text_color(p.fg);
-                    ui.row().gap(10).items_center().children(|ui| {
-                        ui.row().gap(5).items_center().children(|ui| {
-                            ui.add(StatusDot {
-                                color: cpu_color,
-                                size: 8.0,
+                ui.row()
+                    .w_fill()
+                    .justify_between()
+                    .items_center()
+                    .children(|ui| {
+                        ui.text("温度趋势")
+                            .text_size(14)
+                            .font_weight(FontWeight(600))
+                            .text_color(p.fg);
+                        ui.row().gap(14).items_center().children(|ui| {
+                            ui.row().gap(5).items_center().children(|ui| {
+                                ui.add(StatusDot {
+                                    color: cpu_color,
+                                    size: 7.0,
+                                });
+                                ui.text(format_args!("CPU {cpu_temp:.0}°C"))
+                                    .text_size(11.5)
+                                    .tabular_nums(true)
+                                    .text_color(p.secondary_fg);
                             });
-                            ui.text(format_args!("CPU {cpu_temp:.0}°C"))
-                                .text_size(11.5)
-                                .tabular_nums(true)
-                                .text_color(p.muted_fg);
-                        });
-                        ui.row().gap(5).items_center().children(|ui| {
-                            ui.add(StatusDot {
-                                color: gpu_color,
-                                size: 8.0,
+                            ui.row().gap(5).items_center().children(|ui| {
+                                ui.add(StatusDot {
+                                    color: gpu_color,
+                                    size: 7.0,
+                                });
+                                ui.text(format_args!("GPU {gpu_temp:.0}°C"))
+                                    .text_size(11.5)
+                                    .tabular_nums(true)
+                                    .text_color(p.secondary_fg);
                             });
-                            ui.text(format_args!("GPU {gpu_temp:.0}°C"))
-                                .text_size(11.5)
-                                .tabular_nums(true)
-                                .text_color(p.muted_fg);
                         });
                     });
-                });
                 let cpu_vec: Vec<f32> = self.cpu_temp_hist.iter().copied().collect();
                 let gpu_vec: Vec<f32> = self.gpu_temp_hist.iter().copied().collect();
                 ui.add(TelemetryChart {
                     cpu: &cpu_vec,
                     gpu: &gpu_vec,
                     max_samples: HISTORY_LEN,
-                    max_y: 105.0,
+                    max_y: 100.0,
                     unit: "°C",
                     cpu_color,
                     gpu_color,
+                    grid_color: p.hairline,
+                    dot_ring: p.card_bg,
                 });
             });
 
-        // 4. Compact Machine Summary Strip
+        // 4. Unified Apple-style grouped device specification row (single card, hairline dividers)
         let cpu_name = st.machine_info.cpu_name.as_deref().unwrap_or("未知处理器");
         let ec_ver = st.machine_info.ec_version.as_deref().unwrap_or("--");
-        ui.grid_cols(3).w_fill().gap(12).children(|ui| {
-            spec_pill(ui, p, "处理器", cpu_name);
-            spec_pill(ui, p, "EC 固件", ec_ver);
-            spec_pill(ui, p, "屏幕刷新率", &format!("{} Hz", self.disp_hz));
-        });
+        ui.row()
+            .w_fill()
+            .px(18)
+            .py(12)
+            .gap(16)
+            .items_center()
+            .rounded(14)
+            .bg(p.card_bg)
+            .when(!p.is_dark, |c| c.shadow_sm())
+            .children(|ui| {
+                ui.column().w_fill().gap(2).children(|ui| {
+                    ui.text("处理器").text_size(11).text_color(p.tertiary_fg);
+                    ui.text(cpu_name)
+                        .text_size(12.5)
+                        .font_weight(FontWeight(500))
+                        .text_color(p.fg);
+                });
+                ui.add(HairlineV {
+                    height: 28.0,
+                    color: p.hairline,
+                });
+                ui.column().w(110).gap(2).children(|ui| {
+                    ui.text("EC 固件").text_size(11).text_color(p.tertiary_fg);
+                    ui.text(ec_ver)
+                        .text_size(12.5)
+                        .font_weight(FontWeight(500))
+                        .tabular_nums(true)
+                        .text_color(p.fg);
+                });
+                ui.add(HairlineV {
+                    height: 28.0,
+                    color: p.hairline,
+                });
+                ui.column().w(110).gap(2).children(|ui| {
+                    ui.text("刷新率").text_size(11).text_color(p.tertiary_fg);
+                    ui.text(format_args!("{} Hz", self.disp_hz))
+                        .text_size(12.5)
+                        .font_weight(FontWeight(500))
+                        .tabular_nums(true)
+                        .text_color(p.fg);
+                });
+            });
     }
 
     fn render_tuning(&mut self, ui: &mut Ui<'_>, p: Palette) {
         let Some(st) = self.status.clone() else {
-            ui.column().p(20).rounded(12).bg(p.card_bg).border(1, p.card_border).children(|ui| {
-                ui.text("等待硬件状态加载...").text_color(p.muted_fg);
-            });
+            ui.column()
+                .p(24)
+                .rounded(14)
+                .bg(p.card_bg)
+                .children(|ui| {
+                    ui.text("等待硬件状态加载...").text_color(p.secondary_fg);
+                });
             return;
         };
 
-        // Power limits card
         ui.column()
             .w_fill()
-            .p(18)
+            .p(20)
             .gap(14)
-            .rounded(12)
+            .rounded(14)
             .bg(p.card_bg)
-            .border(1, p.card_border)
+            .when(!p.is_dark, |c| c.shadow_sm())
             .children(|ui| {
-                ui.row().w_fill().justify_between().items_center().children(|ui| {
-                    ui.column().gap(2).children(|ui| {
-                        ui.text("CPU 功耗墙").text_size(14.5).font_semibold().text_color(p.fg);
-                        ui.text("自定义模式下生效，需满足 SPL ≤ sPPT ≤ fPPT（25–200 W）")
-                            .text_size(11.5)
-                            .text_color(p.muted_fg);
+                ui.row()
+                    .w_fill()
+                    .justify_between()
+                    .items_center()
+                    .children(|ui| {
+                        ui.column().gap(2).children(|ui| {
+                            ui.text("CPU 功耗墙")
+                                .text_size(14)
+                                .font_weight(FontWeight(600))
+                                .text_color(p.fg);
+                            ui.text("自定义模式下生效，需满足 SPL ≤ sPPT ≤ fPPT（25–200 W）")
+                                .text_size(11.5)
+                                .text_color(p.secondary_fg);
+                        });
+                        ui.row().gap(8).children(|ui| {
+                            if ui.button("重置").outline().small().clicked() {
+                                self.draft_limits = st.power_limits;
+                            }
+                            if ui.button("应用").primary().small().clicked() {
+                                let mut l = self.draft_limits;
+                                l.sppt = l.sppt.max(l.spl);
+                                l.fppt = l.fppt.max(l.sppt);
+                                self.draft_limits = l;
+                                self.backend.send(BackendCmd::SetPowerLimits(l));
+                            }
+                        });
                     });
-                    ui.row().gap(8).children(|ui| {
-                        if ui.button("重置").outline().small().clicked() {
-                            self.draft_limits = st.power_limits;
-                        }
-                        if ui.button("应用功耗墙").primary().small().clicked() {
-                            let mut l = self.draft_limits;
-                            l.sppt = l.sppt.max(l.spl);
-                            l.fppt = l.fppt.max(l.sppt);
-                            self.draft_limits = l;
-                            self.backend.send(BackendCmd::SetPowerLimits(l));
-                        }
-                    });
-                });
 
                 slider_row(ui, p, "SPL 持续功耗", &mut self.draft_limits.spl, 25..=140, "W");
                 slider_row(ui, p, "sPPT 短时功耗", &mut self.draft_limits.sppt, 25..=170, "W");
                 slider_row(ui, p, "fPPT 峰值功耗", &mut self.draft_limits.fppt, 30..=200, "W");
 
-                ui.separator();
-                ui.row().w_fill().justify_between().items_center().children(|ui| {
-                    ui.switch(
-                        &mut self.draft_limits.tjmax_enabled,
-                        "启用过热保护关机阈值 (EC TjMax)",
-                    );
-                    if self.draft_limits.tjmax_enabled {
-                        chip(ui, p, &format!("{} °C", self.draft_limits.tjmax), Color::hex(0xf59e0b));
-                    }
-                });
+                ui.add(HairlineH { color: p.hairline });
+                ui.row()
+                    .w_fill()
+                    .justify_between()
+                    .items_center()
+                    .children(|ui| {
+                        ui.switch(
+                            &mut self.draft_limits.tjmax_enabled,
+                            "启用过热保护关机阈值 (EC TjMax)",
+                        );
+                        if self.draft_limits.tjmax_enabled {
+                            ui.text(format_args!("{} °C", self.draft_limits.tjmax))
+                                .text_size(12.5)
+                                .font_weight(FontWeight(600))
+                                .tabular_nums(true)
+                                .text_color(p.accent);
+                        }
+                    });
                 if self.draft_limits.tjmax_enabled {
                     slider_row(ui, p, "保护阈值", &mut self.draft_limits.tjmax, 86..=105, "°C");
                 }
             });
 
-        // Fan sensitivity
         ui.column()
             .w_fill()
-            .p(18)
+            .p(20)
             .gap(12)
-            .rounded(12)
+            .rounded(14)
             .bg(p.card_bg)
-            .border(1, p.card_border)
+            .when(!p.is_dark, |c| c.shadow_sm())
             .children(|ui| {
-                ui.row().w_fill().justify_between().items_center().children(|ui| {
-                    ui.text("风扇响应速度").text_size(14.5).font_semibold().text_color(p.fg);
-                    let mut qc = st.quick_cool;
-                    if ui.switch(&mut qc, "一键强冷").changed() {
-                        self.backend.send(BackendCmd::SetQuickCool(qc));
-                    }
-                });
+                ui.row()
+                    .w_fill()
+                    .justify_between()
+                    .items_center()
+                    .children(|ui| {
+                        ui.text("风扇响应速度")
+                            .text_size(14)
+                            .font_weight(FontWeight(600))
+                            .text_color(p.fg);
+                        let mut qc = st.quick_cool;
+                        if ui.switch(&mut qc, "一键强冷").changed() {
+                            self.backend.send(BackendCmd::SetQuickCool(qc));
+                        }
+                    });
                 let mut sens = match st.fan_sensitivity {
                     FanSensitivity::Slow => 0usize,
                     FanSensitivity::Default => 1,
@@ -1055,9 +1005,9 @@ impl XpteraApp {
                 };
                 let prev = sens;
                 ui.segmented(&mut sens).w_fill().children(|g| {
-                    g.item(0, "平缓 (Slow)");
-                    g.item(1, "默认 (Default)");
-                    g.item(2, "激进 (Fast)");
+                    g.item(0, "平缓");
+                    g.item(1, "默认");
+                    g.item(2, "激进");
                 });
                 if sens != prev {
                     let target = match sens {
@@ -1069,36 +1019,42 @@ impl XpteraApp {
                 }
             });
 
-        // Fan curve editor
         ui.column()
             .w_fill()
-            .p(18)
+            .p(20)
             .gap(12)
-            .rounded(12)
+            .rounded(14)
             .bg(p.card_bg)
-            .border(1, p.card_border)
+            .when(!p.is_dark, |c| c.shadow_sm())
             .children(|ui| {
-                ui.row().w_fill().justify_between().items_center().children(|ui| {
-                    ui.column().gap(2).children(|ui| {
-                        ui.text("10 段风扇曲线").text_size(14.5).font_semibold().text_color(p.fg);
-                        ui.text("点击或拖动节点调整各温度档位转速百分比")
-                            .text_size(11.5)
-                            .text_color(p.muted_fg);
-                    });
-                    ui.row().gap(8).items_center().children(|ui| {
-                        let mut target = usize::from(self.curve_edit_gpu);
-                        ui.segmented(&mut target).small().children(|g| {
-                            g.item(0, "CPU 风扇");
-                            g.item(1, "GPU 风扇");
+                ui.row()
+                    .w_fill()
+                    .justify_between()
+                    .items_center()
+                    .children(|ui| {
+                        ui.column().gap(2).children(|ui| {
+                            ui.text("10 段风扇曲线")
+                                .text_size(14)
+                                .font_weight(FontWeight(600))
+                                .text_color(p.fg);
+                            ui.text("点击或拖动节点调整各温度档位转速百分比")
+                                .text_size(11.5)
+                                .text_color(p.secondary_fg);
                         });
-                        self.curve_edit_gpu = target == 1;
-                        if ui.button("应用曲线").primary().small().clicked() {
-                            self.backend.send(BackendCmd::SetFanCurve(self.draft_curve));
-                        }
+                        ui.row().gap(8).items_center().children(|ui| {
+                            let mut target = usize::from(self.curve_edit_gpu);
+                            ui.segmented(&mut target).small().children(|g| {
+                                g.item(0, "CPU");
+                                g.item(1, "GPU");
+                            });
+                            self.curve_edit_gpu = target == 1;
+                            if ui.button("应用曲线").primary().small().clicked() {
+                                self.backend.send(BackendCmd::SetFanCurve(self.draft_curve));
+                            }
+                        });
                     });
-                });
                 let color = if self.curve_edit_gpu {
-                    p.gpu_blue
+                    p.secondary_chart
                 } else {
                     p.accent
                 };
@@ -1106,6 +1062,8 @@ impl XpteraApp {
                     curve: &mut self.draft_curve,
                     edit_gpu: self.curve_edit_gpu,
                     line_color: color,
+                    grid_color: p.hairline,
+                    dot_ring: p.card_bg,
                 });
             });
     }
@@ -1115,22 +1073,29 @@ impl XpteraApp {
 
         ui.column()
             .w_fill()
-            .p(18)
+            .p(20)
             .gap(14)
-            .rounded(12)
+            .rounded(14)
             .bg(p.card_bg)
-            .border(1, p.card_border)
+            .when(!p.is_dark, |c| c.shadow_sm())
             .children(|ui| {
-                ui.row().w_fill().justify_between().items_center().children(|ui| {
-                    ui.text("键盘灯效预览").text_size(14.5).font_semibold().text_color(p.fg);
-                    ui.row().gap(10).items_center().children(|ui| {
-                        ui.switch(&mut self.draft_light.enabled, "背光开关");
-                        if ui.button("恢复默认").outline().small().clicked() {
-                            self.backend.send(BackendCmd::ResetLight);
-                            self.draft_dirty_init = false;
-                        }
+                ui.row()
+                    .w_fill()
+                    .justify_between()
+                    .items_center()
+                    .children(|ui| {
+                        ui.text("键盘背光")
+                            .text_size(14)
+                            .font_weight(FontWeight(600))
+                            .text_color(p.fg);
+                        ui.row().gap(10).items_center().children(|ui| {
+                            ui.switch(&mut self.draft_light.enabled, "开启");
+                            if ui.button("恢复默认").outline().small().clicked() {
+                                self.backend.send(BackendCmd::ResetLight);
+                                self.draft_dirty_init = false;
+                            }
+                        });
                     });
-                });
 
                 ui.add(KeyboardPreview {
                     state: self.draft_light,
@@ -1150,8 +1115,9 @@ impl XpteraApp {
                     (LightEffect::Music, "律动"),
                 ];
 
+                ui.add(HairlineH { color: p.hairline });
                 ui.row().w_fill().gap(14).items_center().children(|ui| {
-                    ui.text("灯效模式").w(96).text_sm().text_color(p.muted_fg);
+                    ui.text("灯效模式").w(88).text_sm().text_color(p.secondary_fg);
                     ui.select(&mut self.draft_light.effect, &effect_opts);
                 });
 
@@ -1165,7 +1131,7 @@ impl XpteraApp {
                 );
 
                 ui.row().w_fill().gap(14).items_center().children(|ui| {
-                    ui.text("灯光颜色").w(96).text_sm().text_color(p.muted_fg);
+                    ui.text("灯光颜色").w(88).text_sm().text_color(p.secondary_fg);
                     if ui
                         .color_picker(&mut self.draft_light_color)
                         .presets(&presets)
@@ -1180,7 +1146,7 @@ impl XpteraApp {
                 });
 
                 ui.row().w_fill().justify_end().children(|ui| {
-                    if ui.button("应用键盘灯效").primary().clicked() {
+                    if ui.button("应用灯效").primary().clicked() {
                         self.backend.send(BackendCmd::SetLight(self.draft_light));
                     }
                 });
@@ -1196,86 +1162,91 @@ impl XpteraApp {
 
         ui.column()
             .w_fill()
-            .p(18)
+            .p(20)
             .gap(14)
-            .rounded(12)
+            .rounded(14)
             .bg(p.card_bg)
-            .border(1, p.card_border)
+            .when(!p.is_dark, |c| c.shadow_sm())
             .children(|ui| {
-                ui.row().w_fill().justify_between().items_center().children(|ui| {
-                    ui.column().gap(2).children(|ui| {
-                        ui.text("屏幕刷新率").text_size(14.5).font_semibold().text_color(p.fg);
-                        let info = if self.disp_w > 0 {
-                            format!(
-                                "当前 {} × {} · {} Hz",
-                                self.disp_w, self.disp_h, self.disp_hz
-                            )
-                        } else {
-                            "当前平台暂不支持直接读取刷新率".into()
-                        };
-                        ui.text(info).text_size(11.5).text_color(p.muted_fg);
-                    });
-                    if ui
-                        .button("刷新检测")
-                        .icon(IconName::Refresh)
-                        .outline()
-                        .small()
-                        .clicked()
-                    {
-                        let (w, h, hz, rates) = display::query_display_info();
-                        self.disp_w = w;
-                        self.disp_h = h;
-                        self.disp_hz = hz;
-                        self.disp_rates = rates;
-                    }
-                });
-
-                if !self.disp_rates.is_empty() {
-                    ui.flow().gap(8).children(|ui| {
-                        for hz in self.disp_rates.clone() {
-                            let active = hz == self.disp_hz;
-                            let (_, r) = ui
-                                .row()
-                                .px(18)
-                                .py(9)
-                                .gap(6)
-                                .items_center()
-                                .rounded(9)
-                                .bg(if active {
-                                    p.accent.alpha(if p.is_dark { 0.22 } else { 0.12 })
-                                } else {
-                                    p.well_bg
-                                })
-                                .border(
-                                    if active { 1.5 } else { 1.0 },
-                                    if active { p.accent } else { p.card_border },
+                ui.row()
+                    .w_fill()
+                    .justify_between()
+                    .items_center()
+                    .children(|ui| {
+                        ui.column().gap(2).children(|ui| {
+                            ui.text("屏幕刷新率")
+                                .text_size(14)
+                                .font_weight(FontWeight(600))
+                                .text_color(p.fg);
+                            let info = if self.disp_w > 0 {
+                                format!(
+                                    "{} × {} · 当前 {} Hz",
+                                    self.disp_w, self.disp_h, self.disp_hz
                                 )
-                                .hover(|s| s.bg(p.accent.alpha(0.10)))
-                                .children_with_response(|ui| {
-                                    if active {
-                                        ui.icon(IconName::Check).size(14).text_color(p.accent);
-                                    }
-                                    ui.text(format_args!("{hz} Hz"))
-                                        .text_sm()
-                                        .tabular_nums(true)
-                                        .text_color(if active { p.accent } else { p.fg })
-                                        .when(active, |t| t.font_semibold());
-                                });
-                            if r.clicked() && !active {
-                                if display::set_refresh_rate(hz) {
-                                    self.disp_hz = hz;
-                                    self.toast_msg =
-                                        Some((format!("刷新率已切换至 {hz} Hz"), false));
-                                } else {
-                                    self.toast_msg =
-                                        Some((format!("切换至 {hz} Hz 失败"), true));
-                                }
-                            }
+                            } else {
+                                "当前平台暂不支持直接读取刷新率".into()
+                            };
+                            ui.text(info).text_size(11.5).text_color(p.secondary_fg);
+                        });
+                        if ui
+                            .button("刷新检测")
+                            .icon(IconName::Refresh)
+                            .outline()
+                            .small()
+                            .clicked()
+                        {
+                            let (w, h, hz, rates) = display::query_display_info();
+                            self.disp_w = w;
+                            self.disp_h = h;
+                            self.disp_hz = hz;
+                            self.disp_rates = rates;
                         }
                     });
+
+                if !self.disp_rates.is_empty() {
+                    ui.row()
+                        .p(3)
+                        .gap(3)
+                        .rounded(10)
+                        .bg(p.seg_track)
+                        .children(|ui| {
+                            for hz in self.disp_rates.clone() {
+                                let active = hz == self.disp_hz;
+                                let (_, r) = ui
+                                    .row()
+                                    .px(20)
+                                    .h(32)
+                                    .justify_center()
+                                    .items_center()
+                                    .rounded(7.5)
+                                    .bg(if active {
+                                        p.seg_thumb
+                                    } else {
+                                        Color::hex(0x000000).alpha(0.0)
+                                    })
+                                    .when(active && !p.is_dark, |c| c.shadow_sm())
+                                    .children_with_response(|ui| {
+                                        ui.text(format_args!("{hz} Hz"))
+                                            .text_size(12.5)
+                                            .tabular_nums(true)
+                                            .text_color(if active { p.fg } else { p.secondary_fg })
+                                            .when(active, |t| t.font_weight(FontWeight(600)));
+                                    });
+                                if r.clicked() && !active {
+                                    if display::set_refresh_rate(hz) {
+                                        self.disp_hz = hz;
+                                        self.toast_msg =
+                                            Some((format!("刷新率已切换至 {hz} Hz"), false));
+                                    } else {
+                                        self.toast_msg =
+                                            Some((format!("切换至 {hz} Hz 失败"), true));
+                                    }
+                                }
+                            }
+                        });
                 }
 
-                ui.separator();
+                ui.add(HairlineH { color: p.hairline });
                 ui.switch(
                     &mut self.auto_refresh,
                     "随供电状态自动切换刷新率（适配器供电高刷 / 电池供电 60Hz）",
@@ -1284,17 +1255,20 @@ impl XpteraApp {
 
         ui.column()
             .w_fill()
-            .p(18)
+            .p(20)
             .gap(12)
-            .rounded(12)
+            .rounded(14)
             .bg(p.card_bg)
-            .border(1, p.card_border)
+            .when(!p.is_dark, |c| c.shadow_sm())
             .children(|ui| {
                 ui.column().gap(2).children(|ui| {
-                    ui.text("显卡输出模式").text_size(14.5).font_semibold().text_color(p.fg);
+                    ui.text("显卡输出模式")
+                        .text_size(14)
+                        .font_weight(FontWeight(600))
+                        .text_color(p.fg);
                     ui.text("切换独显直连或核显模式后需重启系统生效。")
                         .text_size(11.5)
-                        .text_color(p.muted_fg);
+                        .text_color(p.secondary_fg);
                 });
                 let mut mode_idx = match gpu_mode {
                     GpuMode::Hybrid => 0usize,
@@ -1320,47 +1294,53 @@ impl XpteraApp {
 
     fn render_system(&mut self, ui: &mut Ui<'_>, p: Palette) {
         if let Some(st) = self.status.clone() {
+            // Apple Settings grouped inset list (hairline dividers between rows, zero nested borders)
             ui.column()
                 .w_fill()
-                .p(18)
-                .gap(10)
-                .rounded(12)
+                .px(18)
+                .py(8)
+                .gap(0)
+                .rounded(14)
                 .bg(p.card_bg)
-                .border(1, p.card_border)
+                .when(!p.is_dark, |c| c.shadow_sm())
                 .children(|ui| {
-                    ui.text("硬件快捷开关").text_size(14.5).font_semibold().text_color(p.fg);
-
                     let mut win_lock = st.light_state.win_key_locked;
-                    if switch_tile(ui, p, IconName::Lock, "禁用 Win 按键", "防止游戏时误触弹出开始菜单", &mut win_lock) {
+                    if settings_row(ui, p, IconName::Lock, "禁用 Win 按键", "防止游戏时误触弹出开始菜单", &mut win_lock) {
                         self.backend.send(BackendCmd::SetWinLock(win_lock));
                     }
+                    ui.add(HairlineH { color: p.hairline });
                     let mut fn_lock = st.light_state.fn_key_locked;
-                    if switch_tile(ui, p, IconName::Key, "Fn 功能键锁定", "反转 F1–F12 多媒体与功能键默认行为", &mut fn_lock) {
+                    if settings_row(ui, p, IconName::Key, "Fn 功能键锁定", "反转 F1–F12 功能键与多媒体键默认行为", &mut fn_lock) {
                         self.backend.send(BackendCmd::SetFnLock(fn_lock));
                     }
+                    ui.add(HairlineH { color: p.hairline });
                     let mut usb_chg = st.usb_charging;
-                    if switch_tile(ui, p, IconName::Usb, "关机 USB 充电", "关机后保持指定 USB 接口对外供电", &mut usb_chg) {
+                    if settings_row(ui, p, IconName::Usb, "关机 USB 充电", "关机后保持指定 USB 接口供电", &mut usb_chg) {
                         self.backend.send(BackendCmd::SetUsbCharging(usb_chg));
                     }
+                    ui.add(HairlineH { color: p.hairline });
                     let mut auto_on = st.auto_power_on;
-                    if switch_tile(ui, p, IconName::Power, "通电自动开机", "接通适配器后自动唤醒并启动系统", &mut auto_on) {
+                    if settings_row(ui, p, IconName::Power, "通电自动开机", "接通适配器后自动唤醒启动", &mut auto_on) {
                         self.backend.send(BackendCmd::SetAutoPowerOn(auto_on));
                     }
                 });
 
             ui.column()
                 .w_fill()
-                .p(18)
+                .p(20)
                 .gap(12)
-                .rounded(12)
+                .rounded(14)
                 .bg(p.card_bg)
-                .border(1, p.card_border)
+                .when(!p.is_dark, |c| c.shadow_sm())
                 .children(|ui| {
                     ui.column().gap(2).children(|ui| {
-                        ui.text("电池养护与休眠").text_size(14.5).font_semibold().text_color(p.fg);
+                        ui.text("电池养护")
+                            .text_size(14)
+                            .font_weight(FontWeight(600))
+                            .text_color(p.fg);
                         ui.text("限制充电上限可减缓长期插电时的电池老化。")
                             .text_size(11.5)
-                            .text_color(p.muted_fg);
+                            .text_color(p.secondary_fg);
                     });
                     let mut b_idx = match st.battery_health {
                         BatteryHealthMode::Standard => 0usize,
@@ -1382,14 +1362,21 @@ impl XpteraApp {
                         self.backend.send(BackendCmd::SetBatteryHealth(target));
                     }
 
-                    ui.separator();
+                    ui.add(HairlineH { color: p.hairline });
                     let prev_sleep = self.draft_ec_sleep;
-                    ui.row().w_fill().justify_between().items_center().children(|ui| {
-                        ui.switch(&mut self.draft_ec_sleep.enabled, "长时间关机自动进入 EC 运输休眠");
-                        if self.draft_ec_sleep.enabled {
-                            chip(ui, p, &format!("{} 天", self.draft_ec_sleep.days), p.accent);
-                        }
-                    });
+                    ui.row()
+                        .w_fill()
+                        .justify_between()
+                        .items_center()
+                        .children(|ui| {
+                            ui.switch(&mut self.draft_ec_sleep.enabled, "长时间关机进入 EC 运输休眠");
+                            if self.draft_ec_sleep.enabled {
+                                ui.text(format_args!("{} 天", self.draft_ec_sleep.days))
+                                    .text_size(12)
+                                    .font_weight(FontWeight(600))
+                                    .text_color(p.accent);
+                            }
+                        });
                     if self.draft_ec_sleep.enabled {
                         slider_row(ui, p, "触发天数", &mut self.draft_ec_sleep.days, 1..=60, "天");
                     }
@@ -1399,29 +1386,31 @@ impl XpteraApp {
                 });
         }
 
-        // Theme settings
         let mut retheme = false;
         ui.column()
             .w_fill()
-            .p(18)
+            .p(20)
             .gap(12)
-            .rounded(12)
+            .rounded(14)
             .bg(p.card_bg)
-            .border(1, p.card_border)
+            .when(!p.is_dark, |c| c.shadow_sm())
             .children(|ui| {
-                ui.text("界面与主题").text_size(14.5).font_semibold().text_color(p.fg);
+                ui.text("外观与主题")
+                    .text_size(14)
+                    .font_weight(FontWeight(600))
+                    .text_color(p.fg);
                 ui.row().w_fill().gap(14).items_center().children(|ui| {
-                    ui.text("外观").w(60).text_sm().text_color(p.muted_fg);
+                    ui.text("外观").w(56).text_sm().text_color(p.secondary_fg);
                     if ui.select(&mut self.appearance, &APPEARANCES).changed() {
                         ui.set_appearance(self.appearance);
                     }
                 });
                 ui.row().w_fill().gap(14).items_center().children(|ui| {
-                    ui.text("灰度").w(60).text_sm().text_color(p.muted_fg);
+                    ui.text("灰度").w(56).text_sm().text_color(p.secondary_fg);
                     retheme |= ui.select(&mut self.base_color, &BASES).changed();
                 });
                 ui.row().w_fill().gap(14).items_center().children(|ui| {
-                    ui.text("强调色").w(60).text_sm().text_color(p.muted_fg);
+                    ui.text("强调色").w(56).text_sm().text_color(p.secondary_fg);
                     ui.row().gap(6).children(|ui| {
                         for (i, (rgb_hex, _name)) in ACCENTS.into_iter().enumerate() {
                             if ui
@@ -1444,22 +1433,15 @@ impl XpteraApp {
             ui.set_themes(light, dark);
         }
 
-        ui.column()
-            .w_fill()
-            .p(16)
-            .gap(4)
-            .rounded(12)
-            .bg(p.card_bg)
-            .border(1, p.card_border)
-            .children(|ui| {
-                ui.text(format_args!("X-Ptera v{APP_VERSION}"))
-                    .text_size(13.5)
-                    .font_semibold()
-                    .text_color(p.fg);
-                ui.text("纯 Rust 软渲染硬件控制中心，无 GPU 上下文常驻，后台驻留不唤醒独显。")
-                    .text_size(11.5)
-                    .text_color(p.muted_fg);
-            });
+        ui.column().w_fill().px(8).py(6).gap(2).children(|ui| {
+            ui.text(format_args!("X-Ptera v{APP_VERSION}"))
+                .text_size(12)
+                .font_weight(FontWeight(500))
+                .text_color(p.secondary_fg);
+            ui.text("纯 Rust CPU 渲染控制中心，无 GPU 上下文常驻，后台驻留不唤醒独显。")
+                .text_size(11.5)
+                .text_color(p.tertiary_fg);
+        });
     }
 }
 
@@ -1474,34 +1456,52 @@ impl App for XpteraApp {
             ui.scroll()
                 .w_fill()
                 .h_fill()
-                .px(22)
-                .py(16)
-                .gap(12)
+                .px(26)
+                .py(18)
+                .gap(13)
                 .children(|ui| {
-                    // Compact header row
                     let (title, desc) = match self.page {
-                        Page::Overview => ("状态总览", "实时温度、风扇转速与性能模式"),
-                        Page::Tuning => ("性能调校", "功耗墙、风扇响应与 10 段自定义曲线"),
-                        Page::Lighting => ("键盘灯效", "RGB 颜色、亮度与灯效预览"),
+                        Page::Overview => ("状态总览", "实时温度、功耗与性能调度"),
+                        Page::Tuning => ("性能调校", "功耗墙、风扇响应与自定义曲线"),
+                        Page::Lighting => ("键盘灯效", "RGB 颜色、亮度与实时预览"),
                         Page::Display => ("显示设置", "刷新率切换与显卡输出模式"),
-                        Page::System => ("设备与系统", "硬件开关、电池保养与主题外观"),
+                        Page::System => ("设备与系统", "硬件开关、电池保养与外观设置"),
                     };
-                    ui.row().w_fill().justify_between().items_center().children(|ui| {
-                        ui.row().gap(10).items_center().children(|ui| {
-                            ui.text(title).text_size(19).font_bold().text_color(p.fg);
-                            ui.text(desc).text_size(12).text_color(p.muted_fg);
+
+                    // Crisp two-line Apple/M3 page header
+                    ui.row()
+                        .w_fill()
+                        .justify_between()
+                        .items_center()
+                        .children(|ui| {
+                            ui.column().gap(2).children(|ui| {
+                                ui.text(title)
+                                    .text_size(22)
+                                    .font_weight(FontWeight(600))
+                                    .text_color(p.fg);
+                                ui.text(desc).text_size(12.5).text_color(p.secondary_fg);
+                            });
+                            let (_, ref_resp) = ui
+                                .row()
+                                .px(11)
+                                .py(6)
+                                .gap(5)
+                                .items_center()
+                                .rounded(8)
+                                .bg(p.card_bg)
+                                .when(!p.is_dark, |c| c.shadow_sm())
+                                .hover(|s| s.bg(p.hover_wash))
+                                .children_with_response(|ui| {
+                                    ui.icon(IconName::Refresh)
+                                        .size(13.5)
+                                        .text_color(p.secondary_fg);
+                                    ui.text("刷新").text_size(12).text_color(p.fg);
+                                });
+                            if ref_resp.clicked() {
+                                self.draft_dirty_init = false;
+                                self.backend.send(BackendCmd::RefreshStatus);
+                            }
                         });
-                        if ui
-                            .button("刷新")
-                            .icon(IconName::Refresh)
-                            .outline()
-                            .small()
-                            .clicked()
-                        {
-                            self.draft_dirty_init = false;
-                            self.backend.send(BackendCmd::RefreshStatus);
-                        }
-                    });
 
                     if let Some((msg, is_err)) = self.toast_msg.take() {
                         if is_err {
@@ -1520,7 +1520,6 @@ impl App for XpteraApp {
                             .items_center()
                             .rounded(10)
                             .bg(p.danger.alpha(0.10))
-                            .border(1, p.danger.alpha(0.35))
                             .children(|ui| {
                                 ui.icon(IconName::Alert).size(15).text_color(p.danger);
                                 ui.text(err).text_size(12).text_color(p.danger);
@@ -1632,59 +1631,91 @@ impl App for XpteraApp {
     }
 }
 
-fn chip(ui: &mut Ui<'_>, p: Palette, text: &str, color: Color) {
-    ui.row()
-        .px(9)
-        .py(3)
-        .rounded(99)
-        .bg(color.alpha(if p.is_dark { 0.20 } else { 0.11 }))
-        .children(|ui| {
-            ui.text(text)
-                .text_size(11.5)
-                .font_semibold()
-                .tabular_nums(true)
-                .text_color(color);
-        });
-}
-
-fn mini_stat(ui: &mut Ui<'_>, p: Palette, label: &str, value: &str) {
+/// Clean Apple/M3 telemetry card — open spacing, hairline dividers, zero box-soup.
+#[allow(clippy::too_many_arguments)]
+fn telemetry_card(
+    ui: &mut Ui<'_>,
+    p: Palette,
+    label: &str,
+    temp: f32,
+    max_temp: f32,
+    subtext: &str,
+    color: Color,
+    power_txt: &str,
+    clock_txt: &str,
+    fan_rpm: u16,
+    fan_max: f32,
+) {
     ui.column()
         .w_fill()
-        .px(10)
-        .py(7)
-        .gap(2)
-        .rounded(8)
-        .bg(p.well_bg)
-        .children(|ui| {
-            ui.text(label).text_size(10.5).text_color(p.muted_fg);
-            ui.text(value)
-                .text_size(12.5)
-                .font_semibold()
-                .tabular_nums(true)
-                .text_color(p.fg);
-        });
-}
-
-fn spec_pill(ui: &mut Ui<'_>, p: Palette, label: &str, value: &str) {
-    ui.column()
-        .w_fill()
-        .px(14)
-        .py(10)
-        .gap(2)
-        .rounded(10)
+        .p(18)
+        .gap(12)
+        .rounded(14)
         .bg(p.card_bg)
-        .border(1, p.card_border)
+        .when(!p.is_dark, |c| c.shadow_sm())
         .children(|ui| {
-            ui.text(label).text_size(10.5).text_color(p.muted_fg);
+            ui.row()
+                .w_fill()
+                .justify_between()
+                .items_center()
+                .children(|ui| {
+                    ui.row().gap(6).items_center().children(|ui| {
+                        ui.add(StatusDot { color, size: 7.5 });
+                        ui.text(label)
+                            .text_size(13.5)
+                            .font_weight(FontWeight(600))
+                            .text_color(p.fg);
+                    });
+                    ui.text(power_txt)
+                        .text_size(12.5)
+                        .font_weight(FontWeight(500))
+                        .tabular_nums(true)
+                        .text_color(color);
+                });
+
+            ui.row().w_fill().gap(18).items_center().children(|ui| {
+                ui.add(RingGauge {
+                    size: 108.0,
+                    value: temp,
+                    max_value: max_temp,
+                    label: format!("{temp:.0}"),
+                    unit: "°".into(),
+                    subtext: subtext.into(),
+                    color,
+                    track: p.track,
+                });
+
+                ui.column().w_fill().gap(10).children(|ui| {
+                    metric_line(ui, p, "频率", clock_txt);
+                    ui.add(HairlineH { color: p.hairline });
+                    metric_line(ui, p, "风扇", &format!("{fan_rpm} RPM"));
+                    ui.add(SlimBar {
+                        fraction: (fan_rpm as f32 / fan_max).clamp(0.0, 1.0),
+                        color,
+                        track: p.track,
+                        height: 4.5,
+                    });
+                });
+            });
+        });
+}
+
+fn metric_line(ui: &mut Ui<'_>, p: Palette, key: &str, value: &str) {
+    ui.row()
+        .w_fill()
+        .justify_between()
+        .items_center()
+        .children(|ui| {
+            ui.text(key).text_size(12).text_color(p.secondary_fg);
             ui.text(value)
-                .text_size(12.5)
-                .font_semibold()
+                .text_size(13)
+                .font_weight(FontWeight(500))
                 .tabular_nums(true)
                 .text_color(p.fg);
         });
 }
 
-fn switch_tile(
+fn settings_row(
     ui: &mut Ui<'_>,
     p: Palette,
     icon: IconName,
@@ -1695,18 +1726,18 @@ fn switch_tile(
     let mut changed = false;
     ui.row()
         .w_fill()
-        .px(12)
-        .py(9)
+        .py(12)
         .justify_between()
         .items_center()
-        .rounded(9)
-        .bg(p.well_bg.alpha(0.65))
         .children(|ui| {
-            ui.row().gap(10).items_center().children(|ui| {
-                ui.icon(icon).size(16).text_color(p.accent);
+            ui.row().gap(12).items_center().children(|ui| {
+                ui.icon(icon).size(16).text_color(p.secondary_fg);
                 ui.column().gap(1).children(|ui| {
-                    ui.text(title).text_sm().font_semibold().text_color(p.fg);
-                    ui.text(desc).text_size(11).text_color(p.muted_fg);
+                    ui.text(title)
+                        .text_size(13)
+                        .font_weight(FontWeight(500))
+                        .text_color(p.fg);
+                    ui.text(desc).text_size(11.5).text_color(p.tertiary_fg);
                 });
             });
             changed = ui.switch(value, "").changed();
@@ -1723,18 +1754,15 @@ fn slider_row(
     unit: &str,
 ) {
     ui.row().w_fill().gap(12).items_center().children(|ui| {
-        ui.text(label).w(104).text_sm().text_color(p.muted_fg);
+        ui.text(label).w(104).text_sm().text_color(p.secondary_fg);
         ui.slider(value, range).w_fill();
-        ui.row()
-            .w(58)
-            .justify_end()
-            .children(|ui| {
-                ui.text(format_args!("{value} {unit}"))
-                    .text_size(12)
-                    .font_semibold()
-                    .tabular_nums(true)
-                    .text_color(p.fg);
-            });
+        ui.row().w(58).justify_end().children(|ui| {
+            ui.text(format_args!("{value} {unit}"))
+                .text_size(12)
+                .font_weight(FontWeight(500))
+                .tabular_nums(true)
+                .text_color(p.fg);
+        });
     });
 }
 
@@ -1750,7 +1778,7 @@ fn mode_cn_name(mode: PerformanceMode) -> &'static str {
 fn main_window_options((light, dark): (Theme, Theme)) -> Options {
     Options::new("X-Ptera")
         .app_id(APP_ID)
-        .size(1060, 720)
+        .size(1040, 720)
         .min_size(860, 600)
         .icon(tray_icon::app_bitmap())
         .themes(light, dark)
